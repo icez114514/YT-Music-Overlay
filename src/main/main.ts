@@ -15,6 +15,7 @@ import {
 } from "../shared/types";
 import { openPlayerPageForLyricsOnce } from "./player-page-expander";
 import { loadState, saveState } from "./state-store";
+import { titlesMatchAcrossChineseScripts } from "./title-matcher";
 
 let playerWindow: BrowserWindow | null = null;
 let musicView: BrowserView | null = null;
@@ -1760,6 +1761,13 @@ function wireIpc(): void {
   ipcMain.handle("app:export-debug-state", () => exportDebugState());
   ipcMain.handle("app:copy-lyrics-search-prompt", () => copyLyricsSearchPrompt());
   ipcMain.handle("app:update-lyrics-search-sites", (_event, sites: unknown) => updateLyricsSearchSites(sites));
+
+  ipcMain.on("ytmusic:titles-match", (event, left: unknown, right: unknown) => {
+    event.returnValue =
+      typeof left === "string" &&
+      typeof right === "string" &&
+      titlesMatchAcrossChineseScripts(left, right);
+  });
 
   ipcMain.on("app:toggle-lyrics-search-settings", (_event, rect: { x: number; y: number; width: number; height: number }) => {
     toggleLyricsSearchSettingsWindow(rect);

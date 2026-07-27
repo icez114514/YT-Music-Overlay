@@ -17,6 +17,9 @@ let trackSettlingUntil = 0;
 let trackLoadingUntil = 0;
 let publishTimer: number | null = null;
 let playerStateTimer: number | null = null;
+const crossScriptTitleMatchCache = new Map<string, boolean>();
+let lastValidatedTitlePair = "";
+let lastValidatedTitlePairMatches = false;
 
 function cleanText(value: string | null | undefined): string {
   return (value ?? "").replace(/\s+/g, " ").trim();
@@ -150,7 +153,30 @@ function titleContainsTrackText(left: string, right: string): boolean {
 
   const shorter = normalizedLeft.length <= normalizedRight.length ? normalizedLeft : normalizedRight;
   const longer = normalizedLeft.length > normalizedRight.length ? normalizedLeft : normalizedRight;
-  return longer.includes(shorter);
+  if (longer.includes(shorter)) {
+    return true;
+  }
+
+  const cacheKey = `${left}\n${right}`;
+  const cached = crossScriptTitleMatchCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  let matches = false;
+  try {
+    matches = ipcRenderer.sendSync("ytmusic:titles-match", left, right) === true;
+  } catch {
+    matches = false;
+  }
+  if (crossScriptTitleMatchCache.size >= 64) {
+    const oldestKey = crossScriptTitleMatchCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      crossScriptTitleMatchCache.delete(oldestKey);
+    }
+  }
+  crossScriptTitleMatchCache.set(cacheKey, matches);
+  return matches;
 }
 
 function splitSubtitle(value: string): string[] {
@@ -204,11 +230,13 @@ function isBetterLyricsTrackStale(
     return false;
   }
 
-  if (titleContainsTrackText(track.betterTitle, track.playerTitle)) {
-    return false;
+  const titlePair = `${track.betterTitle}\n${track.playerTitle}`;
+  if (titlePair !== lastValidatedTitlePair) {
+    lastValidatedTitlePair = titlePair;
+    lastValidatedTitlePairMatches = titleContainsTrackText(track.betterTitle, track.playerTitle);
   }
 
-  return true;
+  return !lastValidatedTitlePairMatches;
 }
 
 function trackKey(track: { title: string; artist: string }): string {
