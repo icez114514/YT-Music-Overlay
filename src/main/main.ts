@@ -860,6 +860,30 @@ function currentOverlayBounds(): Required<OverlayBounds> {
   return sanitizeOverlayBounds(bounds, state.settings.compactMode);
 }
 
+const sizeAdjustment = new WeakMap<BrowserWindow, { width: number; height: number; dx: number; dy: number }>();
+
+function moveFixed(win: BrowserWindow, target: Rectangle): void {
+  const adjustment = sizeAdjustment.get(win);
+  if (adjustment && adjustment.width === target.width && adjustment.height === target.height) {
+    win.setBounds({ ...target, width: target.width - adjustment.dx, height: target.height - adjustment.dy });
+    return;
+  }
+  win.setBounds(target);
+  correctRounding(win, target.width, target.height);
+}
+
+function correctRounding(win: BrowserWindow, width: number, height: number): void {
+  // At fractional display scales Windows may round the outer rectangle outwards.
+  // Correct one small round-trip error only; never fight a user resize or minimum size.
+  const [actualWidth, actualHeight] = win.getSize();
+  const dx = actualWidth - width;
+  const dy = actualHeight - height;
+  if ((dx || dy) && Math.abs(dx) <= 2 && Math.abs(dy) <= 2) {
+    sizeAdjustment.set(win, { width, height, dx, dy });
+    win.setSize(width - dx, height - dy);
+  }
+}
+
 function syncOverlayWindowBounds(): void {
   const bounds = currentOverlayBounds();
   const toolbarHeight = overlayToolbarHeight();
@@ -874,6 +898,7 @@ function syncOverlayWindowBounds(): void {
           height: toolbarHeight
         }
       : bounds);
+    if (!splitOverlayWindowsEnabled) correctRounding(overlayWindow, bounds.width, bounds.height);
     setTimeout(() => {
       applyingOverlayBounds = false;
     }, 0);
@@ -1428,6 +1453,7 @@ function createOverlayWindow(): void {
     }
   });
 
+  if (!splitOverlayWindowsEnabled) correctRounding(overlayWindow, bounds.width, bounds.height);
   overlayWindow.setAlwaysOnTop(true, "screen-saver");
   overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   overlayWindow.setMinimumSize(minSize.width, splitOverlayWindowsEnabled ? toolbarHeight : minSize.height);
@@ -1535,11 +1561,10 @@ function positionSettingsWindow(): void {
     return;
   }
   const overlayBounds = currentOverlayBounds();
-  settingsWindow.setBounds({
+  moveFixed(settingsWindow, {
     x: Math.round(overlayBounds.x + settingsWindowOffset.x),
     y: Math.round(overlayBounds.y + settingsWindowOffset.y),
-    width: settingsPanelSize.width,
-    height: settingsPanelSize.height
+    ...settingsPanelSize
   });
 }
 
@@ -1639,6 +1664,9 @@ function rememberOverlayBounds(): void {
     width: toolbarBounds.width,
     height: splitOverlayWindowsEnabled ? currentOverlayBounds().height : toolbarBounds.height
   } satisfies OverlayBounds;
+  const previous = state.settings.compactMode ? state.compactBounds : state.bounds;
+  if (previous.x === bounds.x && previous.y === bounds.y &&
+      previous.width === bounds.width && previous.height === bounds.height) return;
   if (state.settings.compactMode) {
     state.compactBounds = bounds;
   } else {
@@ -1667,7 +1695,9 @@ function applyOverlayModeMinSize(compactMode: boolean): void {
 }
 
 function updateOverlaySettings(settings: OverlaySettings): void {
-  const wasCompact = state.settings.compactMode;
+  const previous = state.settings;
+  if (JSON.stringify(previous) === JSON.stringify(settings)) return;
+  const wasCompact = previous.compactMode;
   const willBeCompact = settings.compactMode;
   const modeChanged = wasCompact !== willBeCompact;
 
@@ -1681,11 +1711,10 @@ function updateOverlaySettings(settings: OverlaySettings): void {
   }
 
   state.settings = settings;
-  applyOverlayModeMinSize(settings.compactMode);
-  overlayWindow?.setResizable(!settings.locked);
-  updateOverlayWindowShape();
-
+  if (previous.locked !== settings.locked) overlayWindow?.setResizable(!settings.locked);
   if (modeChanged) {
+    applyingOverlayBounds = true;
+    applyOverlayModeMinSize(settings.compactMode);
     const targetBounds = willBeCompact ? state.compactBounds : state.bounds;
     const currentBounds = currentOverlayBounds();
     const nextBounds = sanitizeOverlayBounds({
@@ -1698,8 +1727,7 @@ function updateOverlaySettings(settings: OverlaySettings): void {
       state.bounds = nextBounds;
     }
     syncOverlayWindowBounds();
-  } else {
-    positionSettingsWindow();
+    if (!overlayWindow) applyingOverlayBounds = false;
   }
 
   overlayWindow?.webContents.send("overlay:settings", settings);
@@ -1720,8 +1748,8 @@ function wireIpc(): void {
   ipcMain.handle("app:copy-lyrics-search-prompt", () => copyLyricsSearchPrompt());
   ipcMain.handle("app:update-lyrics-search-sites", (_event, sites: unknown) => updateLyricsSearchSites(sites));
 
-  ipcMain.on("ytmusic:titles-match", (event, left: unknown, right: unknown) => {
-    event.returnValue =
+  ipcMain.handle("ytmusic:titles-match", (event, left: unknown, right: unknown) => {
+    return event.sender === musicView?.webContents &&
       typeof left === "string" &&
       typeof right === "string" &&
       titlesMatchAcrossChineseScripts(left, right);
@@ -1810,13 +1838,11 @@ function wireIpc(): void {
       return;
     }
 
-    overlayWindow.setBounds({
+    moveFixed(overlayWindow, {
+      ...overlayDragStartBounds,
       x: Math.round(overlayDragStartBounds.x + x - overlayDragStartPoint.x),
-      y: Math.round(overlayDragStartBounds.y + y - overlayDragStartPoint.y),
-      width: overlayDragStartBounds.width,
-      height: overlayDragStartBounds.height
+      y: Math.round(overlayDragStartBounds.y + y - overlayDragStartPoint.y)
     });
-    positionSettingsWindow();
   });
 
   ipcMain.on("overlay:drag-end", () => {
@@ -1824,6 +1850,7 @@ function wireIpc(): void {
       return;
     }
     overlayWindow.setResizable(overlayDragWasResizable && !state.settings.locked);
+    if (overlayDragStartBounds) correctRounding(overlayWindow, overlayDragStartBounds.width, overlayDragStartBounds.height);
     overlayDragStartBounds = null;
     overlayDragStartPoint = null;
     rememberOverlayBounds();

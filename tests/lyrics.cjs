@@ -5,7 +5,7 @@ const electron = require("electron");
 if (!process.versions.electron) {
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ytmo-test-"));
   try {
-    const result = require("node:child_process").spawnSync(electron, [__filename, dir],
+    const result = require("node:child_process").spawnSync(electron, [__filename, dir, ...process.argv.slice(2)],
       { stdio: "inherit", timeout: 50000 });
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
@@ -70,10 +70,12 @@ async function setup() {
   ipcMain.handle("app:get-state", () => ({ settings: {} }));
   ipcMain.handle("app:get-latest-lyrics", () => payload);
   ipcMain.handle("app:get-latest-player-state", () => player);
-  ipcMain.on("ytmusic:titles-match", (e, a, b) => {
+  ipcMain.handle("ytmusic:titles-match", async (e, a, b) => {
+    if (b === "Delayed") await delay(420);
     const start = performance.now();
-    e.returnValue = match(a, b);
+    const result = match(a, b);
     console.log("title match ms", (performance.now() - start).toFixed(1));
+    return result;
   });
   ipcMain.on("ytmusic:line", (_, update) => {
     if (payload.lines.length === 200) deltaBytes = JSON.stringify(update).length;
@@ -185,12 +187,78 @@ async function controls() {
   check("pause", (await open()).reason, "not-playing");
 }
 
+async function geometry() {
+  // Run only the compiled window handlers. Never execute main's profile setup or app startup.
+  const ts = require("typescript");
+  const code = fs.readFileSync(dist("main/main.js"), "utf8");
+  const ast = ts.createSourceFile("main.js", code, ts.ScriptTarget.Latest);
+  const names = new Set(["moveFixed", "correctRounding", "updateOverlaySettings", "applyOverlayModeMinSize", "currentOverlayBounds",
+    "sanitizeOverlayBounds", "minimumOverlayHeight", "overlayToolbarHeight", "syncOverlayWindowBounds",
+    "rememberOverlayBounds", "positionSettingsWindow", "schedulePersist", "persistNow", "wireIpc"]);
+  const handlers = {};
+  let writes = 0;
+  const win = new BrowserWindow({ show: false, frame: false, transparent: true, width: 720, height: 250 });
+  const state = { settings: { compactMode: false, locked: false }, bounds: win.getBounds(),
+    compactBounds: { x: 100, y: 100, width: 290, height: 90 } };
+  const context = {
+    sizeAdjustment: new WeakMap(), overlayWindow: win, state, playerWindow: null, settingsWindow: null, lyricsWindow: null,
+    normalOverlayMinSize: { width: 420, height: 120 }, compactOverlayMinSize: { width: 180, height: 48 },
+    normalToolbarHeight: 58, compactToolbarHeight: 42, splitOverlayWindowsEnabled: false,
+    persistTimer: null, applyingOverlayBounds: false, state_store_1: { saveState: () => writes++ },
+    electron_1: { ipcMain: { on: (name, fn) => { handlers[name] = fn; }, handle() {} } },
+    setTimeout, clearTimeout
+  };
+  require("node:vm").runInNewContext(ast.statements.filter(node =>
+    ts.isFunctionDeclaration(node) && names.has(node.name.text)).map(node => node.getText(ast)).join("\n"), context);
+  context.wireIpc();
+  const normalWidth = win.getBounds().width;
+  console.log("initial", win.getBounds(), win.getSize(), electron.screen.getPrimaryDisplay().scaleFactor);
+  const update = changes => context.updateOverlaySettings({ ...state.settings, ...changes });
+  for (const color of ["red", "blue", "green"]) update({ textColor: color });
+  check("no eager save", writes, 0);
+  check("color width", win.getBounds().width, normalWidth);
+  update({ compactMode: true });
+  await delay(50);
+  check("compact width", Math.abs(win.getBounds().width - 290) <= 2, true);
+  win.setSize(320, 100);
+  const resized = win.getSize().join();
+  context.rememberOverlayBounds();
+  update({ compactMode: false });
+  await delay(50);
+  check("normal width", win.getBounds().width, normalWidth);
+  update({ compactMode: true });
+  await delay(550);
+  check("remember compact size", win.getSize().join(), resized);
+  check("one save", writes, 1);
+  const origin = win.getPosition();
+  handlers["overlay:drag-start"](null, { x: 10, y: 10 });
+  handlers["overlay:drag-to"](null, { x: 35, y: 35 });
+  handlers["overlay:drag-end"]();
+  check("drag moves", win.getPosition()[0], origin[0] + 25);
+  check("drag size", win.getSize().join(), resized);
+  for (let i = 0; i < 4; i++) {
+    update({ compactMode: false });
+    await delay(25);
+    check("normal again", win.getBounds().width, normalWidth);
+    update({ compactMode: true });
+    await delay(25);
+    handlers["overlay:drag-start"](null, { x: 0, y: 0 });
+    for (let offset = 1; offset <= 12; offset++) handlers["overlay:drag-to"](null, { x: offset, y: offset });
+    handlers["overlay:drag-end"]();
+    check("repeated drag", win.getSize().join(), resized);
+  }
+  win.destroy();
+}
+
 async function test() {
   await setup();
   await change({ title: "\u6b4c\u8a5e", plugin: "\u6b4c\u8bcd (live)", rows: [["A", 1], ["B", 2], ["A", 3, "active"]], time: 3 });
   check("script and repeat", payload.activeIndex, 2);
   check("renderer", await active(), "A");
+  await change({ title: "Delayed", plugin: "Other", rows: [["Stale", 1, "active"]] });
   await change({ title: "Alpha", plugin: "Alpha extra", rows: [["Intro", 10, "animating pre-animating"]], time: 9 });
+  await delay(80);
+  check("discard late title check", payload.title, "Alpha");
   check("intro", await active(), note);
   await run(page, () => {
     const media = document.querySelector("video");
@@ -348,10 +416,15 @@ async function test() {
   check("native change", player.volume, 0.38);
   await delay(420);
   check("drag release", await read(() => document.querySelector("#volumeInput").value), "38");
+  await read(() => { window.beforeColor = document.querySelector(".line"); });
+  overlay.webContents.send("overlay:settings", { textColor: "#123456" });
+  await delay(100);
+  check("color preserves DOM", await read(() => window.beforeColor === document.querySelector(".line")), true);
   await controls();
+  await geometry();
   console.log(checks, "checks passed");
 }
-app.whenReady().then(test).then(() => app.exit(0), error => {
+app.whenReady().then(process.argv.includes("--geometry") ? geometry : test).then(() => app.exit(0), error => {
   console.error(error);
   app.exit(1);
 });

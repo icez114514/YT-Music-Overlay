@@ -10,7 +10,6 @@ const ACTIVE_LINE_HINTS = [
   "focused"
 ];
 
-let lastSignature = "";
 let lastSnapshot: LyricsPayload | undefined;
 let revision = 0;
 let lastPlayerStateSignature = "";
@@ -23,8 +22,7 @@ let trackLoadingUntil = 0;
 let publishTimer: number | null = null;
 let playerStateTimer: number | null = null;
 const crossScriptTitleMatchCache = new Map<string, boolean>();
-let lastValidatedTitlePair = "";
-let lastValidatedTitlePairMatches = false;
+const checkingTitles = new Set<string>();
 
 function cleanText(value: string | null | undefined): string {
   return (value ?? "").replace(/\s+/g, " ").trim();
@@ -32,10 +30,6 @@ function cleanText(value: string | null | undefined): string {
 
 function isInstrumentalText(text: string): boolean {
   return /^(?:[\u266a\u266b\u266c]+|instrumental|\u9593\u594f|\u7eaf\u97f3\u4e50|\u7d14\u97f3\u6a02)$/i.test(text.trim());
-}
-
-function isInstrumentalElement(_element: Element, text: string): boolean {
-  return isInstrumentalText(cleanText(text));
 }
 
 function hasEmptyInstrumentalClass(element: Element, text: string): boolean {
@@ -74,7 +68,7 @@ function chooseLine(lines: SourceLine[], container: Element | null): number {
   // Better Lyrics has already mapped each data-time to the selected audio/video version.
   const key = root?.getAttribute("data-sync") === "richsync" ? "--blyrics-richsync-timing-offset" : "--blyrics-timing-offset";
   const value = root ? getComputedStyle(root).getPropertyValue(key).trim() : "";
-  const offset = (parseFloat(value) || 0) / (value.endsWith("ms") ? 1000 : 1);
+  const offset = value.endsWith("s") ? (parseFloat(value) || 0) / (value.endsWith("ms") ? 1000 : 1) : 0;
   const now = media.currentTime + offset;
   let next = Infinity;
   let selected = -1;
@@ -139,22 +133,6 @@ function normalizeTrackText(value: string): string {
     .replace(/[^\p{Letter}\p{Number}]+/gu, "");
 }
 
-function sameTrackText(left: string, right: string): boolean {
-  const normalizedLeft = normalizeTrackText(left);
-  const normalizedRight = normalizeTrackText(right);
-  if (!normalizedLeft || !normalizedRight) {
-    return false;
-  }
-
-  if (normalizedLeft === normalizedRight) {
-    return true;
-  }
-
-  const shorter = normalizedLeft.length <= normalizedRight.length ? normalizedLeft : normalizedRight;
-  const longer = normalizedLeft.length > normalizedRight.length ? normalizedLeft : normalizedRight;
-  return shorter.length >= 6 && longer.includes(shorter);
-}
-
 function titleContainsTrackText(left: string, right: string): boolean {
   const normalizedLeft = normalizeTrackText(left);
   const normalizedRight = normalizeTrackText(right);
@@ -174,20 +152,21 @@ function titleContainsTrackText(left: string, right: string): boolean {
     return cached;
   }
 
-  let matches = false;
-  try {
-    matches = ipcRenderer.sendSync("ytmusic:titles-match", left, right) === true;
-  } catch {
-    matches = false;
+  if (!checkingTitles.has(cacheKey)) {
+    checkingTitles.add(cacheKey);
+    void ipcRenderer.invoke("ytmusic:titles-match", left, right).catch(() => false).then(result => {
+      checkingTitles.delete(cacheKey);
+      if (crossScriptTitleMatchCache.size >= 64) {
+        const oldestKey = crossScriptTitleMatchCache.keys().next().value;
+        if (oldestKey !== undefined) crossScriptTitleMatchCache.delete(oldestKey);
+      }
+      // Never publish an old snapshot from an async response. Re-read only the live pair.
+      crossScriptTitleMatchCache.set(cacheKey, result === true);
+      const live = readTrackInfo();
+      if (left === live.betterTitle && right === live.playerTitle) schedulePublish(0);
+    });
   }
-  if (crossScriptTitleMatchCache.size >= 64) {
-    const oldestKey = crossScriptTitleMatchCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      crossScriptTitleMatchCache.delete(oldestKey);
-    }
-  }
-  crossScriptTitleMatchCache.set(cacheKey, matches);
-  return matches;
+  return false;
 }
 
 function splitSubtitle(value: string): string[] {
@@ -241,13 +220,7 @@ function isBetterLyricsTrackStale(
     return false;
   }
 
-  const titlePair = `${track.betterTitle}\n${track.playerTitle}`;
-  if (titlePair !== lastValidatedTitlePair) {
-    lastValidatedTitlePair = titlePair;
-    lastValidatedTitlePairMatches = titleContainsTrackText(track.betterTitle, track.playerTitle);
-  }
-
-  return !lastValidatedTitlePairMatches;
+  return !titleContainsTrackText(track.betterTitle, track.playerTitle);
 }
 
 function updateTrack(track: ReturnType<typeof readTrackInfo>, container: Element | null): boolean {
@@ -257,7 +230,7 @@ function updateTrack(track: ReturnType<typeof readTrackInfo>, container: Element
   const key = playerId || normalizeTrackText(track.playerTitle || track.title);
   if (key && key !== lastTrackKey) {
     lastTrackKey = key;
-    lastSignature = "";
+    lastSnapshot = undefined;
     trackLoadingUntil = Date.now() + 12000;
     window.clearTimeout(loadingTimer);
     loadingTimer = window.setTimeout(() => schedulePublish(0), 12005);
@@ -427,7 +400,7 @@ function collectLyricLines(container: Element | null): LyricLine[] {
 
   for (const element of nodes) {
     const raw = cleanText(element.textContent);
-    const text = isInstrumentalElement(element, raw) || hasEmptyInstrumentalClass(element, raw) ? "\u266a" : raw;
+    const text = isInstrumentalText(raw) || hasEmptyInstrumentalClass(element, raw) ? "\u266a" : raw;
 
     if (!text) {
       continue;
@@ -590,7 +563,7 @@ function bindPlayerStateEvents(): void {
 }
 
 function collectPayload(): LyricsPayload {
-  if (!location.hostname.endsWith("music.youtube.com")) {
+  if (location.origin !== "https://music.youtube.com") {
     return makePayload("not-youtube-music", [], -1, "This page is not YouTube Music.");
   }
 
@@ -667,7 +640,7 @@ function makePayload(
 function publish(): void {
   const payload = collectPayload();
   const previous = lastSnapshot;
-  const sameContent = previous && lastSignature && previous.title === payload.title &&
+  const sameContent = previous && previous.title === payload.title &&
     previous.artist === payload.artist && previous.album === payload.album &&
     previous.status === payload.status && previous.lines.length === payload.lines.length &&
     previous.lines.every((line, i) => line.text === payload.lines[i].text && line.time === payload.lines[i].time);
@@ -679,8 +652,7 @@ function publish(): void {
     }
     return;
   }
-  lastSignature = String(++revision);
-  payload.revision = revision;
+  payload.revision = ++revision;
   ipcRenderer.send("ytmusic:lyrics", payload);
 }
 

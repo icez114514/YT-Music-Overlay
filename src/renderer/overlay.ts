@@ -179,6 +179,7 @@ function hexToRgbTriplet(hex: string): string {
 }
 
 function applySettings(next: Partial<OverlaySettings>): void {
+  const previous = settings;
   settings = { ...fallbackSettings, ...next };
   root.style.setProperty("--panel-opacity", String(settings.opacity));
   root.style.setProperty("--font-size", `${settings.fontSize}px`);
@@ -210,7 +211,8 @@ function applySettings(next: Partial<OverlaySettings>): void {
   setButtonLabel(hideOverlayButton, label("hideOverlay"));
   document.querySelector<HTMLElement>(".volume-control")?.setAttribute("title", label("volume"));
 
-  if (latestPayload) {
+  if (latestPayload && (previous.compactMode !== settings.compactMode ||
+      previous.showAdjacentLines !== settings.showAdjacentLines || previous.useChineseInterface !== settings.useChineseInterface)) {
     renderLyrics(latestPayload, true);
   }
 }
