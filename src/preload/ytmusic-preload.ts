@@ -91,8 +91,6 @@ function chooseLine(lines: SourceLine[], container: Element | null): number {
       if (media.currentTime !== start) schedulePublish(0);
     }, Math.ceil((next - now) * 1000 / media.playbackRate) + 5);
   }
-  if (selected < 0 && (Number.isFinite(next) || lines.some(l => l.time !== undefined) &&
-      lines.every(l => l.time === undefined || l.time > now))) return -2;
   return selected;
 }
 
@@ -376,7 +374,6 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
     .filter((element) => isVisible(element));
 
   const lines: SourceLine[] = [];
-  let emptyInstrumentalVisible = false;
 
   for (const element of candidates) {
     const className = String(element.className).toLowerCase();
@@ -391,11 +388,9 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
       continue;
     }
 
-    const text = extractBetterLyricsText(element);
-    if (isInstrumentalElement(element, text)) {
-      return [{ text: "\u266a", active: true }];
-    }
-    emptyInstrumentalVisible = emptyInstrumentalVisible || hasEmptyInstrumentalClass(element, text);
+    const content = extractBetterLyricsText(element);
+    const text = isInstrumentalText(content) || hasEmptyInstrumentalClass(element, content) ||
+      element.getAttribute("data-instrumental") === "true" ? "\u266a" : content;
 
     if (!text || text.length > 220) {
       continue;
@@ -416,10 +411,6 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
     return lines;
   }
 
-  if (emptyInstrumentalVisible) {
-    return [{ text: "\u266a", active: true }];
-  }
-
   return lines.slice(0, 120);
 }
 
@@ -429,7 +420,7 @@ function collectLyricLines(container: Element | null): LyricLine[] {
   }
 
   const betterLyricsLines = collectBetterLyricsLines(container);
-  if (betterLyricsLines.length > 0) {
+  if (betterLyricsLines.length || container.matches(".blyrics-container") || container.querySelector(".blyrics-container")) {
     return betterLyricsLines;
   }
 
@@ -438,14 +429,10 @@ function collectLyricLines(container: Element | null): LyricLine[] {
   ).filter((element) => isVisible(element));
 
   const lines: LyricLine[] = [];
-  let emptyInstrumentalVisible = false;
 
   for (const element of nodes) {
-    const text = cleanText(element.textContent);
-    if (isInstrumentalElement(element, text)) {
-      return [{ text: "\u266a", active: true }];
-    }
-    emptyInstrumentalVisible = emptyInstrumentalVisible || hasEmptyInstrumentalClass(element, text);
+    const raw = cleanText(element.textContent);
+    const text = isInstrumentalElement(element, raw) || hasEmptyInstrumentalClass(element, raw) ? "\u266a" : raw;
 
     if (!text || text.length > 220) {
       continue;
@@ -460,10 +447,6 @@ function collectLyricLines(container: Element | null): LyricLine[] {
       text,
       active: hasActiveHint(element) || hasActiveHint(element.parentElement ?? element)
     });
-  }
-
-  if (lines.length === 0 && emptyInstrumentalVisible) {
-    return [{ text: "\u266a", active: true }];
   }
 
   return lines.slice(0, 120);
@@ -589,7 +572,11 @@ function collectPayload(): LyricsPayload {
   const lines = staleBetterLyrics ? [] : collectLyricLines(container);
   const activeIndex = chooseLine(lines, container);
   const hasVisibleLines = lines.length > 0;
-  const beforeFirstTimedLine = activeIndex === -2;
+  const root = container?.matches(".blyrics-container") ? container : container?.querySelector(".blyrics-container");
+  const sync = root?.getAttribute("data-sync");
+  const timed = sync === "richsync" || sync === "linesync" ||
+    (sync !== "none" && lines.some(line => line.time !== undefined && line.time > 0));
+  const instrumental = lines[activeIndex]?.text === "\u266a" || (hasVisibleLines && timed && activeIndex < 0);
   const loadingTimedOut = Boolean(track.title) && Date.now() > trackLoadingUntil;
   const shouldHoldLyrics = !loadingTimedOut && (
     staleBetterLyrics ||
@@ -600,7 +587,7 @@ function collectPayload(): LyricsPayload {
   let outputLines = shouldHoldLyrics ? [] : lines;
   let outputActiveIndex = shouldHoldLyrics ? -1 : activeIndex;
 
-  if (beforeFirstTimedLine && !shouldHoldLyrics) {
+  if (instrumental && !shouldHoldLyrics) {
     outputLines = [{ text: "\u266a", active: true }];
     outputActiveIndex = 0;
   }

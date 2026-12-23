@@ -27,7 +27,7 @@ const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")("
 const read = fn => run(overlay, fn);
 const active = () => read(() => document.querySelector(".line.active")?.textContent);
 const note = "\u266a";
-const known = new Set(["future note", "old lyrics", "revision", "syllables", "long list", "volume"]);
+const known = new Set(["old lyrics", "revision", "syllables", "long list", "volume"]);
 let checks = 0;
 function check(name, actual, expected) {
   checks++;
@@ -164,6 +164,12 @@ async function test() {
   check("lead over harmony", payload.activeIndex, 2);
   await change({ rows: [["Now", 1, "active"], [note, 20]] });
   check("future note", await active(), "Now");
+  await change({ rows: [["", 0, "instrumental active"], ["Later", 20]] });
+  check("SVG interlude", await active(), note);
+  check("single note", payload.lines.length, 1);
+  await change({ rows: [["Before", 2], ["Later", 20]], sync: "linesync" });
+  check("gap", await active(), note);
+  await change({ rows: [["Now", 1, "active"]] });
   await change({ title: "Beta", plugin: "", id: "b" });
   check("old lyrics", payload.lines.length, 0);
   await change({ rows: [], plugin: "Beta" });
