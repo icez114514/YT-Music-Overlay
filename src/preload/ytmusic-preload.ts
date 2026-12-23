@@ -60,7 +60,9 @@ function readBetterLyricsTime(element: Element): number | undefined {
 let boundaryTimer: number | undefined;
 let waitingForMedia = false;
 
-function chooseLine(lines: LyricLine[], container: Element | null): number {
+type SourceLine = LyricLine & { background?: boolean };
+
+function chooseLine(lines: SourceLine[], container: Element | null): number {
   const media = document.querySelector<HTMLMediaElement>("video, audio");
   if (!media || !Number.isFinite(media.currentTime)) return lines.findIndex(line => line.active);
   const root = container?.matches(".blyrics-container") ? container : container?.querySelector(".blyrics-container");
@@ -75,7 +77,10 @@ function chooseLine(lines: LyricLine[], container: Element | null): number {
     if (!line.active) return;
     if (line.time !== undefined && line.time > now) {
       next = Math.min(next, line.time);
-    } else if (selected < 0) {
+    } else if (selected < 0 ||
+      (lines[selected].background && !line.background) ||
+      (Boolean(lines[selected].background) === Boolean(line.background) &&
+        line.time !== undefined && line.time > (lines[selected].time ?? -Infinity))) {
       selected = index;
     }
   });
@@ -370,7 +375,7 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
     .filter((element): element is HTMLElement => element instanceof HTMLElement)
     .filter((element) => isVisible(element));
 
-  const lines: LyricLine[] = [];
+  const lines: SourceLine[] = [];
   let emptyInstrumentalVisible = false;
 
   for (const element of candidates) {
@@ -396,10 +401,13 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
       continue;
     }
 
-    const active = isBetterLyricsActive(element);
+    const active = isBetterLyricsActive(element) || Boolean(element.querySelector(".blyrics--line.blyrics--animating"));
+    const background = element.matches(".blyrics-background-lyric") ||
+      Boolean(element.querySelector(".blyrics-background-lyric") && !element.querySelector(".blyrics--word:not(.blyrics-background-lyric)"));
     lines.push({
       text,
       active,
+      background,
       time: readBetterLyricsTime(element)
     });
   }
@@ -410,28 +418,6 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
 
   if (emptyInstrumentalVisible) {
     return [{ text: "\u266a", active: true }];
-  }
-
-  const activeElement = betterLyricsContainer.querySelector<HTMLElement>(".blyrics--line.blyrics--animating") ??
-    Array.from(betterLyricsContainer.querySelectorAll<HTMLElement>(".blyrics--active"))
-      .find((element) => !element.matches(".blyrics--pre-animating") && !element.querySelector(".blyrics--pre-animating"));
-  const activeLineElement = activeElement?.closest<HTMLElement>(
-    ".blyrics-container > div"
-  );
-  const activeText = activeLineElement ? extractBetterLyricsText(activeLineElement) : activeElement ? extractBetterLyricsText(activeElement) : "";
-  if (activeLineElement && isInstrumentalElement(activeLineElement, activeText)) {
-    return [{ text: "\u266a", active: true }];
-  }
-  if (activeLineElement && hasEmptyInstrumentalClass(activeLineElement, activeText)) {
-    return [{ text: "\u266a", active: true }];
-  }
-  if (activeText) {
-    const index = lines.findIndex((line) => line.text === activeText || activeText.includes(line.text));
-    if (index >= 0) {
-      lines[index].active = true;
-    } else {
-      lines.push({ text: activeText, active: true, time: activeLineElement ? readBetterLyricsTime(activeLineElement) : undefined });
-    }
   }
 
   return lines.slice(0, 120);
