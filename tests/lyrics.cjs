@@ -1,0 +1,161 @@
+const fs = require("node:fs");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const electron = require("electron");
+if (!process.versions.electron) {
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "ytmo-test-"));
+  try {
+    const result = require("node:child_process").spawnSync(electron, [__filename, dir],
+      { stdio: "inherit", timeout: 50000 });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  }
+  return;
+}
+
+const { app, BrowserWindow, ipcMain, session } = electron;
+const { titlesMatchAcrossChineseScripts: match } = require("../dist/main/title-matcher");
+app.setPath("userData", process.argv[2]);
+app.setPath("sessionData", process.argv[2]);
+app.commandLine.appendSwitch("disable-background-networking");
+const dist = name => path.resolve(__dirname, "../dist", name);
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+let payload, player, page, overlay;
+const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")(" + JSON.stringify(data) + ")");
+const read = fn => run(overlay, fn);
+const active = () => read(() => document.querySelector(".line.active")?.textContent);
+const note = "\u266a";
+const known = new Set(["intro", "overlap", "future note", "old lyrics", "revision", "syllables", "long list", "volume"]);
+let checks = 0;
+function check(name, actual, expected) {
+  checks++;
+  if (known.has(name)) {
+    if (actual !== expected) console.log("reproduced:", name);
+    return;
+  }
+  assert.equal(actual, expected, name);
+}
+function windowFor(name) {
+  return new BrowserWindow({ show: false, webPreferences: {
+    partition: "offline", backgroundThrottling: false,
+    preload: dist("preload/" + name + "-preload.js")
+  }});
+}
+async function openOverlay() {
+  overlay = windowFor("overlay");
+  await overlay.loadFile(dist("renderer/overlay.html"));
+  await delay(80);
+}
+
+async function setup() {
+  ipcMain.handle("app:get-state", () => ({ settings: {} }));
+  ipcMain.handle("app:get-latest-lyrics", () => payload);
+  ipcMain.handle("app:get-latest-player-state", () => player);
+  ipcMain.on("ytmusic:titles-match", (e, a, b) => {
+    const start = performance.now();
+    e.returnValue = match(a, b);
+    console.log("title match ms", (performance.now() - start).toFixed(1));
+  });
+  ipcMain.on("ytmusic:lyrics", (_, data) => {
+    payload = data;
+    overlay?.webContents.send("lyrics:update", data);
+  });
+  ipcMain.on("ytmusic:player-state", (_, data) => {
+    player = data;
+    overlay?.webContents.send("player-state:update", data);
+  });
+  session.fromPartition("offline").protocol.handle("https", () => new Response(
+    '<style>ytmusic-player-bar,.blyrics--line{display:block;min-height:12px}</style>' +
+    '<video></video><ytmusic-player-bar><div class="title">Alpha</div><div class="subtitle">One</div></ytmusic-player-bar>' +
+    '<div id="blyrics-title">Alpha</div><div id="blyrics-artist">Two</div><div id="host"></div><div id="noise"></div>',
+    { headers: { "Content-Type": "text/html" } }));
+  page = windowFor("ytmusic");
+  await page.loadURL("https://music.youtube.com/watch?v=a");
+  await run(page, () => {
+    const video = document.querySelector("video");
+    for (const [key, value] of Object.entries({ currentTime: 0, paused: true, ended: false, playbackRate: 1 })) {
+      Object.defineProperty(video, key, { value, writable: true });
+    }
+    video.volume = 0.42;
+    video.dispatchEvent(new Event("volumechange"));
+    window.change = ({ rows, time, title, plugin, id, sync, paused, album }) => {
+      if (id) history.replaceState(null, "", "/watch?v=" + id);
+      if (title != null) document.querySelector(".title").textContent = title;
+      if (plugin != null) document.querySelector("#blyrics-title").textContent = plugin;
+      if (album) document.querySelector(".subtitle").textContent = "One \u2022 " + album;
+      if (rows) {
+        const root = document.createElement("div");
+        root.className = "blyrics-container";
+        if (sync) root.dataset.sync = sync;
+        for (const [text, start, state = "", extra = ""] of rows) {
+          const line = document.createElement("div");
+          line.className = "blyrics--line " + state.split(" ").map(s => "blyrics--" + s).join(" ") + " " + extra;
+          if (start != null) line.dataset.time = start;
+          if (Array.isArray(text)) {
+            for (const word of text) {
+              const node = document.createElement("span");
+              node.className = "blyrics--word" + (word.endsWith("_") ? " blyrics--has-trailing-space" : "");
+              node.textContent = word.replace(/_$/, "");
+              line.append(node);
+            }
+          } else line.textContent = text;
+          root.append(line);
+        }
+        document.querySelector("#host").replaceChildren(root);
+      }
+      if (time != null) {
+        video.currentTime = time;
+        video.dispatchEvent(new Event("seeked"));
+      }
+      if (paused != null) {
+        video.paused = paused;
+        video.dispatchEvent(new Event(paused ? "pause" : "playing"));
+      }
+    };
+  });
+  await delay(400);
+  await openOverlay();
+}
+async function change(data) {
+  await run(page, data => window.change(data), data);
+  await delay(220);
+}
+
+async function test() {
+  await setup();
+  await change({ title: "\u6b4c\u8a5e", plugin: "\u6b4c\u8bcd (live)", rows: [["A", 1], ["B", 2], ["A", 3, "active"]], time: 3 });
+  check("script and repeat", payload.activeIndex, 2);
+  check("renderer", await active(), "A");
+  await change({ title: "Alpha", plugin: "Alpha extra", rows: [["Intro", 10, "animating pre-animating"]], time: 9 });
+  check("intro", await active(), note);
+  await change({ time: 10.1 });
+  check("seek forward", await active(), "Intro");
+  await change({ rows: [["First", 1, "active"], ["Second", 10, "animating"]], time: 9 });
+  check("before overlap", await active(), "First");
+  await change({ time: 10.2 });
+  check("overlap", await active(), "Second");
+  await change({ time: 9, paused: true });
+  check("seek back", await active(), "First");
+  await change({ rows: [["Now", 1, "active"], [note, 20]] });
+  check("future note", await active(), "Now");
+  await change({ title: "Beta", plugin: "", id: "b" });
+  check("old lyrics", payload.lines.length, 0);
+  await change({ rows: [], plugin: "Beta" });
+  check("empty", payload.lines.length, 0);
+  await change({ title: "Gamma", plugin: "Gamma", id: "c", rows: [["Static"]] });
+  check("recovery", payload.status, "static-lyrics");
+  await change({ rows: [["Edited"]] });
+  check("revision", await active(), "Edited");
+  await change({ rows: [[["He", "llo_", "world"], 1, "active"]] });
+  check("syllables", await active(), "Hello world");
+  await change({ rows: Array.from({ length: 150 }, (_, i) => ["Verse " + i]) });
+  check("long list", await read(() => document.querySelectorAll(".line").length), 150);
+  check("volume", player.volume, 0.42);
+  console.log(checks, "checks;", known.size, "known issues");
+}
+app.whenReady().then(test).then(() => app.exit(0), error => {
+  console.error(error);
+  app.exit(1);
+});

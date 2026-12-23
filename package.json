@@ -9,6 +9,7 @@
     "check:utf8": "node scripts/check-utf8.js",
     "pack:portable": "npm run build && electron-builder --win portable zip",
     "typecheck": "tsc --noEmit",
+    "test:lyrics": "npm run build && node tests/lyrics.cjs",
     "start": "npm run build && electron ."
   },
   "build": {
