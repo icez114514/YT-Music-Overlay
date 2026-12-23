@@ -27,7 +27,7 @@ const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")("
 const read = fn => run(overlay, fn);
 const active = () => read(() => document.querySelector(".line.active")?.textContent);
 const note = "\u266a";
-const known = new Set(["intro", "overlap", "future note", "old lyrics", "revision", "syllables", "long list", "volume"]);
+const known = new Set(["overlap", "future note", "old lyrics", "revision", "syllables", "long list", "volume"]);
 let checks = 0;
 function check(name, actual, expected) {
   checks++;
@@ -37,10 +37,19 @@ function check(name, actual, expected) {
   }
   assert.equal(actual, expected, name);
 }
+// Install media descriptors in the same isolated world as the real preload.
+const fixturePreload = path.join(process.argv[2], "fixture.js");
+fs.writeFileSync(fixturePreload, `
+  for (const key of ["currentTime", "paused", "ended", "playbackRate"]) {
+    Object.defineProperty(HTMLMediaElement.prototype, key, {
+      get() { return JSON.parse(this.dataset[key] ?? (key === "paused" ? "true" : "0")); }
+    });
+  }
+` + fs.readFileSync(dist("preload/ytmusic-preload.js"), "utf8"));
 function windowFor(name) {
   return new BrowserWindow({ show: false, webPreferences: {
     partition: "offline", backgroundThrottling: false,
-    preload: dist("preload/" + name + "-preload.js")
+    preload: name === "ytmusic" ? fixturePreload : dist("preload/" + name + "-preload.js")
   }});
 }
 async function openOverlay() {
@@ -76,7 +85,7 @@ async function setup() {
   await run(page, () => {
     const video = document.querySelector("video");
     for (const [key, value] of Object.entries({ currentTime: 0, paused: true, ended: false, playbackRate: 1 })) {
-      Object.defineProperty(video, key, { value, writable: true });
+      video.dataset[key] = value;
     }
     video.volume = 0.42;
     video.dispatchEvent(new Event("volumechange"));
@@ -106,11 +115,11 @@ async function setup() {
         document.querySelector("#host").replaceChildren(root);
       }
       if (time != null) {
-        video.currentTime = time;
+        video.dataset.currentTime = time;
         video.dispatchEvent(new Event("seeked"));
       }
       if (paused != null) {
-        video.paused = paused;
+        video.dataset.paused = paused;
         video.dispatchEvent(new Event(paused ? "pause" : "playing"));
       }
     };
@@ -130,6 +139,19 @@ async function test() {
   check("renderer", await active(), "A");
   await change({ title: "Alpha", plugin: "Alpha extra", rows: [["Intro", 10, "animating pre-animating"]], time: 9 });
   check("intro", await active(), note);
+  await run(page, () => {
+    const media = document.querySelector("video");
+    media.dataset.currentTime = 9.9;
+    media.dataset.paused = false;
+    media.dispatchEvent(new Event("playing"));
+    setTimeout(() => { media.dataset.currentTime = 10; }, 60);
+  });
+  await delay(190);
+  check("unchanged class boundary", await active(), "Intro");
+  await run(page, () => document.querySelector(".blyrics-container").style.setProperty("--blyrics-timing-offset", "-500ms"));
+  await change({ time: 10.1, paused: true });
+  check("offset", await active(), note);
+  await run(page, () => document.querySelector(".blyrics-container").removeAttribute("style"));
   await change({ time: 10.1 });
   check("seek forward", await active(), "Intro");
   await change({ rows: [["First", 1, "active"], ["Second", 10, "animating"]], time: 9 });

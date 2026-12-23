@@ -57,18 +57,38 @@ function readBetterLyricsTime(element: Element): number | undefined {
   return Number.isFinite(value) ? value : undefined;
 }
 
-function currentMediaTime(): number {
+let boundaryTimer: number | undefined;
+let waitingForMedia = false;
+
+function chooseLine(lines: LyricLine[], container: Element | null): number {
   const media = document.querySelector<HTMLMediaElement>("video, audio");
-  return media && Number.isFinite(media.currentTime) ? media.currentTime : 0;
-}
-
-function isBeforeFirstTimedLine(lines: LyricLine[]): boolean {
-  const firstTime = lines
-    .map((line) => line.time)
-    .filter((time): time is number => typeof time === "number")
-    .sort((left, right) => left - right)[0];
-
-  return typeof firstTime === "number" && currentMediaTime() + 0.05 < firstTime;
+  if (!media || !Number.isFinite(media.currentTime)) return lines.findIndex(line => line.active);
+  const root = container?.matches(".blyrics-container") ? container : container?.querySelector(".blyrics-container");
+  // Better Lyrics has already mapped each data-time to the selected audio/video version.
+  const key = root?.getAttribute("data-sync") === "richsync" ? "--blyrics-richsync-timing-offset" : "--blyrics-timing-offset";
+  const value = root ? getComputedStyle(root).getPropertyValue(key).trim() : "";
+  const offset = (parseFloat(value) || 0) / (value.endsWith("ms") ? 1000 : 1);
+  const now = media.currentTime + offset;
+  let next = Infinity;
+  let selected = -1;
+  lines.forEach((line, index) => {
+    if (!line.active) return;
+    if (line.time !== undefined && line.time > now) {
+      next = Math.min(next, line.time);
+    } else if (selected < 0) {
+      selected = index;
+    }
+  });
+  // Recheck the actual media clock once at the next marked boundary, never advance on wall time.
+  if (Number.isFinite(next) && !media.paused && !media.seeking && !waitingForMedia && media.playbackRate > 0) {
+    const start = media.currentTime;
+    boundaryTimer = window.setTimeout(() => {
+      if (media.currentTime !== start) schedulePublish(0);
+    }, Math.ceil((next - now) * 1000 / media.playbackRate) + 5);
+  }
+  if (selected < 0 && (Number.isFinite(next) || lines.some(l => l.time !== undefined) &&
+      lines.every(l => l.time === undefined || l.time > now))) return -2;
+  return selected;
 }
 
 function extractBetterLyricsText(element: Element): string {
@@ -574,15 +594,16 @@ function collectPayload(): LyricsPayload {
     return makePayload("not-youtube-music", [], -1, "This page is not YouTube Music.");
   }
 
+  window.clearTimeout(boundaryTimer);
   const track = readTrackInfo();
   const isPlaying = getPlaybackState();
   const container = findLyricsContainer();
   updateTrackSettlingWindow(track);
   const staleBetterLyrics = isBetterLyricsTrackStale(container, track);
   const lines = staleBetterLyrics ? [] : collectLyricLines(container);
-  const activeIndex = lines.findIndex((line) => line.active);
+  const activeIndex = chooseLine(lines, container);
   const hasVisibleLines = lines.length > 0;
-  const beforeFirstTimedLine = !staleBetterLyrics && activeIndex < 0 && isBeforeFirstTimedLine(lines);
+  const beforeFirstTimedLine = activeIndex === -2;
   const loadingTimedOut = Boolean(track.title) && Date.now() > trackLoadingUntil;
   const shouldHoldLyrics = !loadingTimedOut && (
     staleBetterLyrics ||
@@ -674,6 +695,13 @@ function schedulePublish(delay = 150): void {
 window.addEventListener("DOMContentLoaded", () => {
   publish();
   bindPlayerStateEvents();
+  for (const name of ["playing", "play", "waiting", "pause", "ratechange", "seeking", "seeked", "ended", "loadedmetadata"]) {
+    document.addEventListener(name, event => {
+      if (!(event.target instanceof HTMLMediaElement)) return;
+      waitingForMedia = name === "waiting" || name === "seeking";
+      schedulePublish(0);
+    }, true);
+  }
   const observer = new MutationObserver(() => schedulePublish());
   observer.observe(document.documentElement, {
     childList: true,
