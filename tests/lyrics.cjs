@@ -22,7 +22,7 @@ app.setPath("sessionData", process.argv[2]);
 app.commandLine.appendSwitch("disable-background-networking");
 const dist = name => path.resolve(__dirname, "../dist", name);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const { advanceLyrics } = require("../dist/main/lyrics-stream");
+const { advanceLyrics, OverlayDelivery } = require("../dist/main/lyrics-stream");
 let payload, player, page, overlay, deltaBytes;
 const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")(" + JSON.stringify(data) + ")");
 const read = fn => run(overlay, fn);
@@ -277,6 +277,16 @@ async function test() {
   check("explicit unavailable", payload.status, "no-lyrics");
   await change({ plugin: "Next", rows: [["Remount", 0, "active"]] });
   check("late mount", await active(), "Remount");
+  const delivery = new OverlayDelivery();
+  const cancelled = delivery.begin();
+  delivery.cancel();
+  check("cancel reveal", delivery.accept(cancelled), false);
+  check("no hidden sends", delivery.canSend(false), false);
+  const serial = delivery.begin();
+  const ready = new Promise(resolve => ipcMain.once("overlay:prepared", (_, n) => resolve(delivery.accept(n))));
+  overlay.webContents.send("overlay:prepare", serial, { ...payload, lines: [{ text: "Latest", active: true }] }, player);
+  check("prepared", await ready, true);
+  check("first frame", await active(), "Latest");
   console.log(checks, "checks;", known.size, "known issues");
 }
 app.whenReady().then(test).then(() => app.exit(0), error => {

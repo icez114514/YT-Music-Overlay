@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { LineUpdate, LyricsPayload, OverlaySettings, PersistedState, PlayerState } from "../shared/types";
 
+ipcRenderer.on("overlay:prepare", (_event, serial: number, lyrics: LyricsPayload, player: PlayerState) => {
+  ipcRenderer.emit("player-state:update", _event, player);
+  ipcRenderer.emit("lyrics:update", _event, lyrics);
+  ipcRenderer.send("overlay:prepared", serial);
+});
+
 contextBridge.exposeInMainWorld("overlayApi", {
   getState: (): Promise<PersistedState> => ipcRenderer.invoke("app:get-state"),
   getLatestLyrics: (): Promise<LyricsPayload> => ipcRenderer.invoke("app:get-latest-lyrics"),

@@ -15,7 +15,7 @@ import {
   PersistedState
 } from "../shared/types";
 import { openPlayerPageForLyricsOnce } from "./player-page-expander";
-import { advanceLyrics } from "./lyrics-stream";
+import { advanceLyrics, OverlayDelivery } from "./lyrics-stream";
 import { loadState, saveState } from "./state-store";
 import { titlesMatchAcrossChineseScripts } from "./title-matcher";
 
@@ -153,14 +153,25 @@ function publishOverlayVisibility(): void {
   playerWindow.webContents.send("overlay:visibility", isOverlayVisible());
 }
 
+const delivery = new OverlayDelivery();
+
 function setOverlayVisibility(visible: boolean): void {
   if (visible && (!overlayWindow || overlayWindow.isDestroyed())) {
     createOverlayWindow();
   }
   if (visible) {
-    overlayWindow?.show();
-    lyricsWindow?.show();
+    if (isOverlayVisible()) return;
+    const target = overlayWindow;
+    if (!target) return;
+    const serial = delivery.begin();
+    const reveal = () => {
+      if (!target.isDestroyed()) target.webContents.send("overlay:prepare", serial, latestLyrics, latestPlayerState);
+    };
+    if (target.webContents.isLoadingMainFrame()) target.webContents.once("did-finish-load", reveal);
+    else reveal();
+    return;
   } else {
+    delivery.cancel();
     settingsWindow?.close();
     overlayWindow?.hide();
     lyricsWindow?.hide();
@@ -836,6 +847,7 @@ function createMusicView(): void {
 
 function publishLyricsPayload(payload: LyricsPayload): void {
   latestLyrics = payload;
+  if (!delivery.canSend(isOverlayVisible())) return;
   overlayWindow?.webContents.send("lyrics:update", latestLyrics);
   if (splitOverlayWindowsEnabled) {
     lyricsWindow?.webContents.send("lyrics:update", latestLyrics);
@@ -844,6 +856,7 @@ function publishLyricsPayload(payload: LyricsPayload): void {
 
 function publishPlayerState(payload: PlayerState): void {
   latestPlayerState = payload;
+  if (!delivery.canSend(isOverlayVisible())) return;
   overlayWindow?.webContents.send("player-state:update", latestPlayerState);
   if (splitOverlayWindowsEnabled) {
     lyricsWindow?.webContents.send("player-state:update", latestPlayerState);
@@ -1779,13 +1792,20 @@ function wireIpc(): void {
     lyricsSearchSettingsWindow?.close();
   });
 
+  ipcMain.on("overlay:prepared", (event, serial: number) => {
+    if (event.sender === overlayWindow?.webContents && delivery.accept(serial)) {
+      overlayWindow.show();
+      lyricsWindow?.show();
+    }
+  });
+
   ipcMain.on("ytmusic:line", (event, update: LineUpdate) => {
     if (event.sender !== musicView?.webContents) return;
     const next = advanceLyrics(latestLyrics, update);
     if (!next) return;
     latestLyrics = next;
     latestLyricsSignature = lyricsSignature(next);
-    overlayWindow?.webContents.send("lyrics:line", update);
+    if (delivery.canSend(isOverlayVisible())) overlayWindow?.webContents.send("lyrics:line", update);
   });
 
   ipcMain.on("ytmusic:lyrics", (event, payload: LyricsPayload) => {
