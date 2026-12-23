@@ -343,31 +343,22 @@ function isBetterLyricsActive(element: Element): boolean {
   return false;
 }
 
-function findLyricsContainer(): Element | null {
-  const candidates = [
-    "#blyrics-wrapper",
-    ".blyrics-wrapper",
-    ".blyrics-container",
-    "ytmusic-lyrics-renderer",
-    "ytmusic-description-shelf-renderer",
-    "ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS']",
-    "#lyrics",
-    "[data-testid*='lyrics' i]",
-    "[aria-label*='lyrics' i]",
-    "[aria-label*='歌詞' i]"
-  ];
+const lyricsRoots = [
+  ".blyrics-container", "#blyrics-wrapper", ".blyrics-wrapper",
+  "ytmusic-lyrics-renderer", "ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS']",
+  "ytmusic-player-page #lyrics", "ytmusic-player-page [data-testid='lyrics']"
+];
 
-  for (const selector of candidates) {
-    const element = document.querySelector(selector);
-    if (element && isVisible(element)) {
-      return element;
+function findLyricsContainer(): Element | null {
+  for (const selector of lyricsRoots) {
+    for (const element of Array.from(document.querySelectorAll(selector))) {
+      if (!element.matches("button, [role=button], [role=tab]") && isVisible(element)) return element;
     }
   }
-
-  const tabText = Array.from(document.querySelectorAll("tp-yt-paper-tab, yt-formatted-string, div"))
-    .find((element) => /lyrics|歌詞/i.test(cleanText(element.textContent)) && hasActiveHint(element));
-
-  return tabText ? document.querySelector("ytmusic-player-page") : null;
+  const tab = document.querySelector("ytmusic-player-page [role=tab][aria-selected=true], ytmusic-player-page tp-yt-paper-tab.iron-selected");
+  if (!tab || !/lyrics|歌詞|歌词/i.test(tab.textContent ?? "")) return null;
+  const shelf = document.querySelector("ytmusic-player-page ytmusic-description-shelf-renderer");
+  return shelf && isVisible(shelf) ? shelf : tab;
 }
 
 type LineIndex = {
@@ -431,7 +422,7 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
 }
 
 function collectLyricLines(container: Element | null): LyricLine[] {
-  if (!container) {
+  if (!container || container.matches("[role=tab], tp-yt-paper-tab, [data-no-lyrics=true], [data-loader-visible=true]")) {
     return [];
   }
 
@@ -442,7 +433,10 @@ function collectLyricLines(container: Element | null): LyricLine[] {
 
   const nodes = Array.from(
     container.querySelectorAll("yt-formatted-string, div, span, p")
-  ).filter((element) => isVisible(element));
+  ).filter(element => !element.closest("button, [role=button], [role=tab], [aria-hidden=true]") &&
+    !element.querySelector("yt-formatted-string, div, p") &&
+    (!element.parentElement?.closest("p, yt-formatted-string") || !element.matches("span")) &&
+    (!element.matches("div") || !element.querySelector("span,button")) && isVisible(element));
 
   const lines: LyricLine[] = [];
 
@@ -593,7 +587,7 @@ function collectPayload(): LyricsPayload {
     (sync !== "none" && lines.some(line => line.time !== undefined && line.time > 0));
   const instrumental = lines[activeIndex]?.text === "\u266a" || (hasVisibleLines && timed && activeIndex < 0);
   const loadingTimedOut = Boolean(track.title) && Date.now() > trackLoadingUntil;
-  const shouldHoldLyrics = !loadingTimedOut && (
+  const shouldHoldLyrics = Boolean(container) && !loadingTimedOut && !container?.matches("[data-no-lyrics=true]") && (
     staleBetterLyrics ||
     (!hasVisibleLines && isTrackLoadingWindow(track))
   );
@@ -695,10 +689,9 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 const sourceSelector = [
-  "#blyrics-wrapper", ".blyrics-wrapper", ".blyrics-container", "#blyrics-song-info",
+  ...lyricsRoots, "ytmusic-player-page ytmusic-description-shelf-renderer", "#blyrics-song-info",
   "#blyrics-title", ".blyrics-title", "#blyrics-artist", "#blyrics-album",
-  "ytmusic-lyrics-renderer", "ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS']",
-  "#lyrics", "ytmusic-player-bar .title", "ytmusic-player-bar .subtitle", ".content-info-wrapper",
+  "ytmusic-player-bar .title", "ytmusic-player-bar .subtitle", ".content-info-wrapper",
   "ytmusic-player-page [role=tab]", "ytmusic-player-page tp-yt-paper-tab"
 ].join(",");
 

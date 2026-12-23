@@ -40,6 +40,11 @@ function check(name, actual, expected) {
 // Install media descriptors in the same isolated world as the real preload.
 const fixturePreload = path.join(process.argv[2], "fixture.js");
 fs.writeFileSync(fixturePreload, `
+  const query = Document.prototype.querySelectorAll;
+  Document.prototype.querySelectorAll = function (selector) {
+    if (selector.split(",").some(s => s.trim() === "div")) document.documentElement.dataset.fullScan = "yes";
+    return query.call(this, selector);
+  };
   const rect = Element.prototype.getBoundingClientRect;
   Element.prototype.getBoundingClientRect = function () {
     document.documentElement.dataset.rects = Number(document.documentElement.dataset.rects || 0) + 1;
@@ -229,7 +234,23 @@ async function test() {
   await run(page, () => document.querySelector(".blyrics-container").remove());
   await delay(100);
   check("detach", payload.lines.length, 0);
-  await change({ rows: [["Remount", 0, "active"]] });
+  await run(page, () => {
+    document.querySelector("#noise").innerHTML = "<div>Home</div>".repeat(2000) + '<button aria-label="Lyrics">Lyrics</button>';
+    window.change({ title: "Next" });
+  });
+  await delay(100);
+  check("closed", payload.status, "lyrics-closed");
+  check("no broad scan", await run(page, () => !!document.documentElement.dataset.fullScan), false);
+  await run(page, () => {
+    document.querySelector("#host").innerHTML = '<ytmusic-lyrics-renderer style="display:block;min-height:10px"><div><p><span>Native</span></p><button>Play</button></div></ytmusic-lyrics-renderer>';
+  });
+  await delay(100);
+  check("no duplicate parents", payload.lines.length, 1);
+  await change({ rows: [["Unavailable"]] });
+  await run(page, () => { document.querySelector(".blyrics-container").dataset.noLyrics = "true"; });
+  await delay(100);
+  check("explicit unavailable", payload.status, "no-lyrics");
+  await change({ plugin: "Next", rows: [["Remount", 0, "active"]] });
   check("late mount", await active(), "Remount");
   console.log(checks, "checks;", known.size, "known issues");
 }
