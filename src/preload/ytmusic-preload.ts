@@ -449,7 +449,7 @@ function collectLyricLines(container: Element | null): LyricLine[] {
 
 function getPlaybackState(): boolean {
   const playPause = document.querySelector(
-    "ytmusic-player-bar tp-yt-paper-icon-button.play-pause-button, ytmusic-player-bar .play-pause-button"
+    "ytmusic-player-bar #play-pause-button, ytmusic-player-bar .play-pause-button"
   );
   const label = `${playPause?.getAttribute("title") ?? ""} ${playPause?.getAttribute("aria-label") ?? ""}`.toLowerCase();
   if (label.includes("pause") || label.includes("暫停")) {
@@ -459,27 +459,49 @@ function getPlaybackState(): boolean {
     return false;
   }
 
-  const video = document.querySelector("video");
+  const video = document.querySelector<HTMLMediaElement>("video, audio");
   return Boolean(video && !video.paused && !video.ended);
 }
 
+function volumeSlider() {
+  const slider = document.querySelector<HTMLElement & { value?: number; immediateValue?: number }>(
+    "ytmusic-player-bar #volume-slider"
+  );
+  const number = (...values: unknown[]) => {
+    for (const value of values) {
+      if (value != null && String(value).trim() && Number.isFinite(Number(value))) return Number(value);
+    }
+    return undefined;
+  };
+  const max = number(slider?.getAttribute("aria-valuemax"), slider?.getAttribute("max")) || 100;
+  const value = number(slider?.getAttribute("aria-valuenow"), slider?.getAttribute("value"),
+    slider?.immediateValue, slider?.value);
+  return { slider, max, value };
+}
+
+ipcRenderer.on("ytmusic:set-volume", (_, requested: number) => {
+  if (location.origin !== "https://music.youtube.com" || !Number.isFinite(requested)) return;
+  const volume = Math.max(0, Math.min(1, requested));
+  const { slider, max } = volumeSlider();
+  if (slider) {
+    const value = max === 1 ? volume : Math.round(volume * max);
+    slider.value = slider.immediateValue = value;
+    slider.setAttribute("value", String(value));
+    slider.setAttribute("aria-valuenow", String(value));
+    for (const type of ["input", "change"]) slider.dispatchEvent(new Event(type, { bubbles: true, composed: true }));
+  }
+  const media = document.querySelector<HTMLMediaElement>("video, audio");
+  if (media) {
+    media.volume = volume;
+    media.muted = volume === 0;
+  }
+  schedulePlayerStatePublish();
+});
+
 function getPlayerState(): PlayerState {
   const media = document.querySelector<HTMLMediaElement>("video, audio");
-  const slider = document.querySelector<HTMLElement>(
-    "ytmusic-player-bar tp-yt-paper-slider#volume-slider, ytmusic-player-bar #volume-slider, ytmusic-player-bar tp-yt-paper-slider"
-  );
-  const sliderLike = slider as unknown as { value?: number; immediateValue?: number } | null;
-  const rawSliderValue =
-    slider?.getAttribute("aria-valuenow") ??
-    slider?.getAttribute("value") ??
-    String(sliderLike?.immediateValue ?? sliderLike?.value ?? "");
-  const sliderValue = Number(rawSliderValue);
-  const mediaVolume = media ? media.volume : NaN;
-  const volume = Number.isFinite(sliderValue)
-    ? Math.max(0, Math.min(1, sliderValue > 1 ? sliderValue / 100 : sliderValue))
-    : Number.isFinite(mediaVolume)
-      ? Math.max(0, Math.min(1, mediaVolume))
-      : 0.8;
+  const { max, value } = volumeSlider();
+  const volume = value === undefined ? media?.volume ?? 0.8 : Math.max(0, Math.min(1, value / max));
 
   return {
     isPlaying: getPlaybackState(),
@@ -527,7 +549,6 @@ function eventTouchesPlayerControl(event: Event): boolean {
       "audio",
       "ytmusic-player-bar .volume",
       "ytmusic-player-bar #volume-slider",
-      "ytmusic-player-bar tp-yt-paper-slider",
       "ytmusic-player-bar .play-pause-button",
       "ytmusic-player-bar #play-pause-button",
       "ytmusic-player-bar .previous-button",
@@ -557,8 +578,15 @@ function bindPlayerStateEvents(): void {
     }, true);
   }
 
-  window.setTimeout(() => schedulePlayerStatePublish(0), 300);
-  window.setTimeout(() => schedulePlayerStatePublish(0), 1800);
+  const observe = new MutationObserver(() => schedulePlayerStatePublish());
+  const bind = () => {
+    observe.disconnect();
+    const { slider } = volumeSlider();
+    if (slider) observe.observe(slider, { attributes: true, attributeFilter: ["value", "aria-valuenow", "aria-valuemax", "max"] });
+    schedulePlayerStatePublish();
+  };
+  document.addEventListener("ytmo:slider-mounted", bind);
+  bind();
 }
 
 function collectPayload(): LyricsPayload {
@@ -681,7 +709,7 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 const sourceSelector = [
-  ...lyricsRoots, "ytmusic-player-page ytmusic-description-shelf-renderer", "#blyrics-song-info",
+  "ytmusic-player-bar #volume-slider", ...lyricsRoots, "ytmusic-player-page ytmusic-description-shelf-renderer", "#blyrics-song-info",
   "#blyrics-title", ".blyrics-title", "#blyrics-artist", "#blyrics-album",
   "ytmusic-player-bar .title", "ytmusic-player-bar .subtitle", ".content-info-wrapper",
   "ytmusic-player-page [role=tab]", "ytmusic-player-page tp-yt-paper-tab"
@@ -703,9 +731,11 @@ function observeSources(): void {
   function bind(): void {
     roots = Array.from(document.querySelectorAll(sourceSelector));
     for (const record of sources.takeRecords()) invalidateRow(record);
+    document.dispatchEvent(new Event("ytmo:slider-mounted"));
     sources.disconnect();
     sources.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ytmo-video-id"] });
     for (const root of roots) {
+      if (root.id === "volume-slider") continue;
       sources.observe(root, {
         childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true,
         attributeFilter: ["class", "hidden", "aria-current", "aria-selected", "aria-hidden",

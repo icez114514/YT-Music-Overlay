@@ -306,38 +306,9 @@ async function checkForUpdates(): Promise<void> {
   }
 }
 
-function musicControlScript(command: string, value?: number): string {
+function musicControlScript(command: string): string {
   return `
     (() => {
-      const getPlaybackState = () => {
-        const playPause = document.querySelector("ytmusic-player-bar .play-pause-button, ytmusic-player-bar #play-pause-button");
-        const label = String((playPause?.getAttribute("title") || "") + " " + (playPause?.getAttribute("aria-label") || "")).toLowerCase();
-        if (label.includes("pause") || label.includes("\\u66ab\\u505c")) return true;
-        if (label.includes("play") || label.includes("\\u64ad\\u653e")) return false;
-        const media = document.querySelector("video, audio");
-        return Boolean(media && !media.paused && !media.ended);
-      };
-      const getPlayerState = () => {
-        const media = document.querySelector("video, audio");
-        const slider = document.querySelector("ytmusic-player-bar tp-yt-paper-slider#volume-slider, ytmusic-player-bar #volume-slider, ytmusic-player-bar tp-yt-paper-slider");
-        const rawSliderValue =
-          slider?.getAttribute("aria-valuenow") ??
-          slider?.getAttribute("value") ??
-          String(slider?.immediateValue ?? slider?.value ?? "");
-        const sliderValue = Number(rawSliderValue);
-        const mediaVolume = media ? media.volume : NaN;
-        const volume = Number.isFinite(sliderValue)
-          ? Math.max(0, Math.min(1, sliderValue > 1 ? sliderValue / 100 : sliderValue))
-          : Number.isFinite(mediaVolume)
-            ? Math.max(0, Math.min(1, mediaVolume))
-            : 0.8;
-        return {
-          isPlaying: getPlaybackState(),
-          volume,
-          muted: Boolean(media?.muted || volume <= 0),
-          updatedAt: Date.now()
-        };
-      };
       const clickFirst = (selectors) => {
         for (const selector of selectors) {
           const element = Array.from(document.querySelectorAll(selector)).find((candidate) => {
@@ -355,45 +326,16 @@ function musicControlScript(command: string, value?: number): string {
       const command = ${JSON.stringify(command)};
       if (command === "previous") {
         clickFirst(["ytmusic-player-bar tp-yt-paper-icon-button.previous-button", "ytmusic-player-bar button.previous-button", "ytmusic-player-bar .previous-button"]);
-        return getPlayerState();
+        return;
       }
       if (command === "play-pause") {
         clickFirst(["ytmusic-player-bar tp-yt-paper-icon-button.play-pause-button", "ytmusic-player-bar button.play-pause-button", "ytmusic-player-bar #play-pause-button", "ytmusic-player-bar .play-pause-button"]);
-        return getPlayerState();
+        return;
       }
       if (command === "next") {
         clickFirst(["ytmusic-player-bar tp-yt-paper-icon-button.next-button", "ytmusic-player-bar button.next-button", "ytmusic-player-bar .next-button"]);
-        return getPlayerState();
+        return;
       }
-      if (command === "volume") {
-        const volume = Math.max(0, Math.min(1, Number(${JSON.stringify(value ?? 0.8)})));
-        const slider = document.querySelector("ytmusic-player-bar tp-yt-paper-slider#volume-slider, ytmusic-player-bar #volume-slider, ytmusic-player-bar tp-yt-paper-slider");
-        if (slider) {
-          const sliderValue = Math.round(volume * 100);
-          slider.value = sliderValue;
-          slider.immediateValue = sliderValue;
-          slider.setAttribute("value", String(sliderValue));
-          slider.setAttribute("aria-valuenow", String(sliderValue));
-          slider.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-          slider.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-        }
-        const muteButton = document.querySelector("ytmusic-player-bar .volume button, ytmusic-player-bar [aria-label*='Mute' i], ytmusic-player-bar [aria-label*='Unmute' i]");
-        for (const media of Array.from(document.querySelectorAll("video, audio"))) {
-          media.volume = volume;
-          media.muted = volume === 0;
-          media.dispatchEvent(new Event("volumechange", { bubbles: true }));
-        }
-        if (muteButton) {
-          const label = ((muteButton.getAttribute("aria-label") || "") + " " + (muteButton.getAttribute("title") || "")).toLowerCase();
-          const wantsMuted = volume === 0;
-          const appearsMuted = label.includes("unmute");
-          if (wantsMuted !== appearsMuted && typeof muteButton.click === "function") {
-            muteButton.click();
-          }
-        }
-        return getPlayerState();
-      }
-      return getPlayerState();
     })();
   `;
 }
@@ -421,10 +363,11 @@ async function sendMusicControl(command: string, value?: number): Promise<void> 
   if (!view.webContents.getURL().startsWith("https://music.youtube.com")) {
     return;
   }
-  const playerState = await view.webContents.executeJavaScript(musicControlScript(command, value), true) as PlayerState | null;
-  if (playerState && typeof playerState.volume === "number") {
-    publishPlayerState(playerState);
+  if (command === "volume") {
+    if (Number.isFinite(value)) view.webContents.send("ytmusic:set-volume", value);
+    return;
   }
+  await view.webContents.executeJavaScript(musicControlScript(command), true);
   if (["play-pause", "previous", "next"].includes(command)) {
     await expandPlayerPageFromCurrentPlayback(`overlay-${command}`);
   }

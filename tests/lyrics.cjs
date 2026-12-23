@@ -28,14 +28,9 @@ const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")("
 const read = fn => run(overlay, fn);
 const active = () => read(() => document.querySelector(".line.active")?.textContent);
 const note = "\u266a";
-const known = new Set(["volume"]);
 let checks = 0;
 function check(name, actual, expected) {
   checks++;
-  if (known.has(name)) {
-    if (actual !== expected) console.log("reproduced:", name);
-    return;
-  }
   assert.equal(actual, expected, name);
 }
 // Install media descriptors in the same isolated world as the real preload.
@@ -91,6 +86,7 @@ async function setup() {
   });
   ipcMain.on("ytmusic:player-state", (_, data) => {
     player = data;
+    overlay?.webContents.send("player-state:update", data);
     overlay?.webContents.send("player-state:update", data);
   });
   session.fromPartition("offline").protocol.handle("https", () => new Response(
@@ -335,8 +331,25 @@ async function test() {
   overlay.webContents.send("overlay:prepare", serial, { ...payload, lines: [{ text: "Latest", active: true }] }, player);
   check("prepared", await ready, true);
   check("first frame", await active(), "Latest");
+  await run(page, () => document.querySelector("ytmusic-player-bar").insertAdjacentHTML("beforeend",
+    '<tp-yt-paper-slider value="99"></tp-yt-paper-slider><input id="volume-slider" max="100" value="1">'));
+  await delay(160);
+  check("one percent", player.volume, 0.01);
+  for (const value of [0, 0.01, 1, 0.42]) {
+    page.webContents.send("ytmusic:set-volume", value);
+    await delay(140);
+    check("volume " + value, player.volume, value);
+    check("mute " + value, player.muted, value === 0);
+    check("native " + value, await run(page, () => Number(document.querySelector("#volume-slider").value)), value * 100);
+  }
+  await read(() => document.querySelector("#volumeInput").dispatchEvent(new Event("change")));
+  await run(page, () => document.querySelector("#volume-slider").setAttribute("aria-valuenow", "38"));
+  await delay(160);
+  check("native change", player.volume, 0.38);
+  await delay(420);
+  check("drag release", await read(() => document.querySelector("#volumeInput").value), "38");
   await controls();
-  console.log(checks, "checks;", known.size, "known issues");
+  console.log(checks, "checks passed");
 }
 app.whenReady().then(test).then(() => app.exit(0), error => {
   console.error(error);

@@ -91,7 +91,14 @@ let settings: OverlaySettings = { ...fallbackSettings };
 let latestPayload: LyricsPayload | null = null;
 let latestPlayerState: PlayerState = { isPlaying: false, volume: 0.8, muted: false, updatedAt: Date.now() };
 let lastRenderedSignature = "";
-let volumeSyncHoldUntil = 0;
+let volumeRelease: number | undefined;
+function holdVolume(ms: number): void {
+  window.clearTimeout(volumeRelease);
+  volumeRelease = window.setTimeout(() => {
+    volumeRelease = undefined;
+    syncVolumeUi(latestPlayerState);
+  }, ms);
+}
 let volumeEditing = false;
 let overlayDragging = false;
 
@@ -271,7 +278,7 @@ function renderLyrics(payload: LyricsPayload, force = false): void {
   if (trackArtist) {
     trackArtist.textContent = trackDetail(payload);
   }
-  playPauseButton?.classList.toggle("is-playing", latestPlayerState.isPlaying || payload.isPlaying);
+  playPauseButton?.classList.toggle("is-playing", latestPlayerState.isPlaying);
   syncVolumeUi(latestPlayerState);
   if (!lyrics) {
     return;
@@ -330,7 +337,7 @@ function statusLabel(payload: LyricsPayload): string {
 }
 
 function syncVolumeUi(payload: PlayerState): void {
-  if (!volumeInput || volumeEditing || Date.now() < volumeSyncHoldUntil) {
+  if (!volumeInput || volumeEditing || volumeRelease !== undefined) {
     return;
   }
 
@@ -377,7 +384,7 @@ volumeInput?.addEventListener("input", () => {
     lastAudibleVolume = nextVolume;
   }
   volumeControl?.classList.toggle("is-muted", nextVolume === 0);
-  volumeSyncHoldUntil = Date.now() + 700;
+  holdVolume(700);
   window.overlayApi.musicCommand("volume", nextVolume / 100);
 });
 
@@ -385,14 +392,19 @@ volumeInput?.addEventListener("pointerdown", () => {
   volumeEditing = true;
 });
 
+volumeInput?.addEventListener("pointercancel", () => {
+  volumeEditing = false;
+  holdVolume(500);
+});
+
 volumeInput?.addEventListener("pointerup", () => {
   volumeEditing = false;
-  volumeSyncHoldUntil = Date.now() + 500;
+  holdVolume(500);
 });
 
 volumeInput?.addEventListener("change", () => {
   volumeEditing = false;
-  volumeSyncHoldUntil = Date.now() + 500;
+  holdVolume(500);
 });
 
 volumeIcon?.addEventListener("click", (event) => {
@@ -409,7 +421,7 @@ volumeIcon?.addEventListener("click", (event) => {
   }
   volumeInput.value = String(nextVolume);
   volumeControl?.classList.toggle("is-muted", nextVolume === 0);
-  volumeSyncHoldUntil = Date.now() + 700;
+  holdVolume(700);
   window.overlayApi.musicCommand("volume", nextVolume / 100);
 });
 
