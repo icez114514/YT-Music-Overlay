@@ -100,38 +100,21 @@ function chooseLine(lines: SourceLine[], container: Element | null): number {
 }
 
 function extractBetterLyricsText(element: Element): string {
-  const wordNodes = Array.from(element.querySelectorAll<HTMLElement>(".blyrics--word"));
-  if (wordNodes.length > 0) {
-    const words = wordNodes
-      .map((node) => cleanText(node.textContent || node.getAttribute("data-content")))
-      .filter(Boolean);
-    return cleanText(words.reduce((result, word) => {
-      if (!result) {
-        return word;
-      }
-      const needsSpace = /[A-Za-z0-9]$/.test(result) && /^[A-Za-z0-9]/.test(word);
-      return `${result}${needsSpace ? " " : ""}${word}`;
-    }, ""));
-  }
-
+  const hasWords = Boolean(element.querySelector(".blyrics--word"));
   const pieces: string[] = [];
   const walk = (node: Node): void => {
     if (node.nodeType === Node.TEXT_NODE) {
-      pieces.push(node.textContent ?? "");
+      if (!hasWords || !node.textContent?.trim()) pieces.push(node.textContent ?? "");
       return;
     }
-
-    if (!(node instanceof Element)) {
-      return;
+    if (!(node instanceof Element)) return;
+    const before = pieces.length;
+    if (node.matches(".blyrics--word")) {
+      pieces.push(node.textContent || node.getAttribute("data-content") || "");
+    } else {
+      for (const child of Array.from(node.childNodes)) walk(child);
     }
-
-    const className = String(node.getAttribute("class") ?? "");
-    const beforeLength = pieces.length;
-    for (const child of Array.from(node.childNodes)) {
-      walk(child);
-    }
-
-    if (className.includes("blyrics--has-trailing-space") && pieces.length > beforeLength) {
+    if (pieces.length > before && node.classList.contains("blyrics--has-trailing-space")) {
       pieces.push(" ");
     }
   };
@@ -389,7 +372,7 @@ function parseRow(element: Element): SourceLine | null {
   const content = extractBetterLyricsText(element);
   const text = isInstrumentalText(content) || hasEmptyInstrumentalClass(element, content) ||
     element.getAttribute("data-instrumental") === "true" ? "\u266a" : content;
-  if (!text || text.length > 220) return null;
+  if (!text) return null;
   return {
     text,
     time: readBetterLyricsTime(element),
@@ -420,7 +403,7 @@ function collectBetterLyricsLines(container: Element): LyricLine[] {
   }
   index.dirty.clear();
   const lines = Array.from(index.rows.values()).filter((line): line is SourceLine => line !== null);
-  return lines.some(line => line.active) ? lines : lines.slice(0, 120);
+  return lines;
 }
 
 function collectLyricLines(container: Element | null): LyricLine[] {
@@ -446,7 +429,7 @@ function collectLyricLines(container: Element | null): LyricLine[] {
     const raw = cleanText(element.textContent);
     const text = isInstrumentalElement(element, raw) || hasEmptyInstrumentalClass(element, raw) ? "\u266a" : raw;
 
-    if (!text || text.length > 220) {
+    if (!text) {
       continue;
     }
 
@@ -461,7 +444,7 @@ function collectLyricLines(container: Element | null): LyricLine[] {
     });
   }
 
-  return lines.slice(0, 120);
+  return lines;
 }
 
 function getPlaybackState(): boolean {

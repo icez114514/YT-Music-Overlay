@@ -28,7 +28,7 @@ const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")("
 const read = fn => run(overlay, fn);
 const active = () => read(() => document.querySelector(".line.active")?.textContent);
 const note = "\u266a";
-const known = new Set(["syllables", "long list", "volume"]);
+const known = new Set(["volume"]);
 let checks = 0;
 function check(name, actual, expected) {
   checks++;
@@ -209,8 +209,18 @@ async function test() {
   check("revision", await active(), "Edited");
   await change({ rows: [[["He", "llo_", "world"], 1, "active"]] });
   check("syllables", await active(), "Hello world");
+  await change({ rows: [[["\u4e2d", "\u6587", "He", "llo ", "world"], 1, "active"]] });
+  check("mixed", await active(), "\u4e2d\u6587Hello world");
+  await change({ rows: [["x".repeat(240)]] });
+  check("long row", (await active()).length, 240);
   await change({ rows: Array.from({ length: 150 }, (_, i) => ["Verse " + i]) });
   check("long list", await read(() => document.querySelectorAll(".line").length), 150);
+  check("end reachable", await read(() => {
+    const list = document.querySelector(".static-list");
+    list.scrollTop = list.scrollHeight;
+    return list.lastElementChild.textContent === "Verse 149" &&
+      list.lastElementChild.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
+  }), true);
   const scroll = await read(() => {
     const list = document.querySelector(".static-list");
     list.scrollTop = 120;
