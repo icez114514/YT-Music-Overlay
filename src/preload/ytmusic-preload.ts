@@ -13,7 +13,10 @@ const ACTIVE_LINE_HINTS = [
 let lastSignature = "";
 let lastPlayerStateSignature = "";
 let lastTrackKey = "";
-let trackSettlingUntil = 0;
+let lastSource: Element | null = null;
+let lastFirstLine: Element | null = null;
+let firstTextAtLoad = "";
+let loadingTimer: number | undefined;
 let trackLoadingUntil = 0;
 let publishTimer: number | null = null;
 let playerStateTimer: number | null = null;
@@ -262,28 +265,34 @@ function isBetterLyricsTrackStale(
   return !lastValidatedTitlePairMatches;
 }
 
-function trackKey(track: { title: string; artist: string }): string {
-  return `${track.title}\n${track.artist}`
-    .toLowerCase()
-    .replace(/[^\p{Letter}\p{Number}]+/gu, "");
-}
-
-function updateTrackSettlingWindow(track: { title: string; artist: string }): boolean {
-  const key = trackKey(track);
-  if (!key) {
-    return false;
-  }
-
-  if (key !== lastTrackKey) {
+function updateTrack(track: ReturnType<typeof readTrackInfo>, container: Element | null): boolean {
+  const root = container?.matches(".blyrics-container") ? container : container?.querySelector(".blyrics-container");
+  const playerId = document.documentElement.dataset.ytmoVideoId;
+  const resultId = root?.getAttribute("data-ytmo-video-id");
+  const key = playerId || normalizeTrackText(track.playerTitle || track.title);
+  if (key && key !== lastTrackKey) {
     lastTrackKey = key;
     lastSignature = "";
-    trackSettlingUntil = Date.now() + 3000;
     trackLoadingUntil = Date.now() + 12000;
-    return true;
+    window.clearTimeout(loadingTimer);
+    loadingTimer = window.setTimeout(() => schedulePublish(0), 12005);
   }
+  if (!root) return false;
+  if (playerId && resultId) return resultId !== playerId;
+  if (isBetterLyricsTrackStale(container, track)) return true;
 
-  return Date.now() < trackSettlingUntil;
+  // Without result IDs, don't relabel the last accepted DOM while metadata is changing.
+  if (lastSource === root && sourceKey !== key && lastFirstLine === root.firstElementChild &&
+      firstTextAtLoad === root.firstElementChild?.textContent) return true;
+  if (root.firstElementChild && (lastSource !== root || lastFirstLine !== root.firstElementChild || sourceKey !== key)) {
+    sourceKey = key;
+    lastSource = root;
+    lastFirstLine = root.firstElementChild;
+    firstTextAtLoad = lastFirstLine.textContent ?? "";
+  }
+  return false;
 }
+let sourceKey = "";
 
 function isTrackLoadingWindow(track: { title: string }): boolean {
   return Boolean(track.title) && Date.now() < trackLoadingUntil;
@@ -567,8 +576,7 @@ function collectPayload(): LyricsPayload {
   const track = readTrackInfo();
   const isPlaying = getPlaybackState();
   const container = findLyricsContainer();
-  updateTrackSettlingWindow(track);
-  const staleBetterLyrics = isBetterLyricsTrackStale(container, track);
+  const staleBetterLyrics = updateTrack(track, container);
   const lines = staleBetterLyrics ? [] : collectLyricLines(container);
   const activeIndex = chooseLine(lines, container);
   const hasVisibleLines = lines.length > 0;
@@ -681,7 +689,7 @@ window.addEventListener("DOMContentLoaded", () => {
     subtree: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ["class", "aria-current", "aria-selected", "title", "aria-label"]
+    attributeFilter: ["class", "aria-current", "aria-selected", "title", "aria-label", "data-ytmo-video-id"]
   });
 
   window.setInterval(() => schedulePublish(0), 1500);

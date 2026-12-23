@@ -27,7 +27,7 @@ const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")("
 const read = fn => run(overlay, fn);
 const active = () => read(() => document.querySelector(".line.active")?.textContent);
 const note = "\u266a";
-const known = new Set(["old lyrics", "revision", "syllables", "long list", "volume"]);
+const known = new Set(["revision", "syllables", "long list", "volume"]);
 let checks = 0;
 function check(name, actual, expected) {
   checks++;
@@ -40,6 +40,8 @@ function check(name, actual, expected) {
 // Install media descriptors in the same isolated world as the real preload.
 const fixturePreload = path.join(process.argv[2], "fixture.js");
 fs.writeFileSync(fixturePreload, `
+  const originalNow = Date.now;
+  Date.now = () => originalNow() + Number(document.querySelector("video")?.dataset.clock || 0);
   for (const key of ["currentTime", "paused", "ended", "playbackRate"]) {
     Object.defineProperty(HTMLMediaElement.prototype, key, {
       get() { return JSON.parse(this.dataset[key] ?? (key === "paused" ? "true" : "0")); }
@@ -89,8 +91,8 @@ async function setup() {
     }
     video.volume = 0.42;
     video.dispatchEvent(new Event("volumechange"));
-    window.change = ({ rows, time, title, plugin, id, sync, paused, album }) => {
-      if (id) history.replaceState(null, "", "/watch?v=" + id);
+    window.change = ({ rows, time, title, plugin, id, result, sync, paused, album }) => {
+      if (id) document.documentElement.dataset.ytmoVideoId = id;
       if (title != null) document.querySelector(".title").textContent = title;
       if (plugin != null) document.querySelector("#blyrics-title").textContent = plugin;
       if (album) document.querySelector(".subtitle").textContent = "One \u2022 " + album;
@@ -98,6 +100,7 @@ async function setup() {
         const root = document.createElement("div");
         root.className = "blyrics-container";
         if (sync) root.dataset.sync = sync;
+        if (result) root.dataset.ytmoVideoId = result;
         for (const [text, start, state = "", extra = ""] of rows) {
           const line = document.createElement("div");
           line.className = "blyrics--line " + state.split(" ").map(s => "blyrics--" + s).join(" ") + " " + extra;
@@ -176,6 +179,16 @@ async function test() {
   check("empty", payload.lines.length, 0);
   await change({ title: "Gamma", plugin: "Gamma", id: "c", rows: [["Static"]] });
   check("recovery", payload.status, "static-lyrics");
+  await change({ result: "c", rows: [["Same title", 0, "active"]] });
+  await change({ id: "d" });
+  check("new version", payload.lines.length, 0);
+  await change({ id: "e", result: "d", rows: [["Late", 0, "active"]] });
+  check("late result", payload.lines.length, 0);
+  await run(page, () => document.querySelector("video").dataset.clock = 13000);
+  await change({ plugin: "Other" });
+  check("timeout", payload.status, "no-lyrics");
+  await change({ result: "e", plugin: "", rows: [["Static"]] });
+  check("late recovery", await active(), "Static");
   await change({ rows: [["Edited"]] });
   check("revision", await active(), "Edited");
   await change({ rows: [[["He", "llo_", "world"], 1, "active"]] });

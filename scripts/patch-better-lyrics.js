@@ -34,9 +34,18 @@ for (const relativePath of patchFiles) {
   }
 
   let text = fs.readFileSync(file, "utf8");
+  if (relativePath === "script.js" && !text.includes("dataset.ytmoVideoId")) {
+    text = text.replace("lastVideoId = video_id;", 'lastVideoId = video_id;\n          document.documentElement.dataset.ytmoVideoId = video_id || "";');
+  }
   text = text.replaceAll("chrome.storage.sync", "chrome.storage.local");
 
   if (relativePath === "content_scripts/content-0.js") {
+    // Tag the result, not the current player, so a late response retains its original ID.
+    if (!text.includes("a.dataset.ytmoVideoId")) {
+      const marker = "a.dataset.sync=d,a.dataset.loaderVisible=";
+      if (text.split(marker).length !== 2) throw Error("Review Better Lyrics result marker");
+      text = text.replace(marker, 'a.dataset.ytmoVideoId=e.videoId||"",'+marker);
+    }
     text = text.replace(
       'document.addEventListener("DOMContentLoaded",aJ),',
       ';"loading"===document.readyState?document.addEventListener("DOMContentLoaded",aJ):aJ(),'

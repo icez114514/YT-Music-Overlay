@@ -118,6 +118,7 @@ const startLyricsTick = () => {
         // Update the cached rect when the video changes, as aspect ratios might shift
         if (video_id !== lastVideoId) {
           lastVideoId = video_id;
+          document.documentElement.dataset.ytmoVideoId = video_id || "";
           if (typeof player.getVideoContentRect === "function") {
             cachedContentRect = player.getVideoContentRect();
           }
