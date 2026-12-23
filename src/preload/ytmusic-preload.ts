@@ -370,57 +370,64 @@ function findLyricsContainer(): Element | null {
   return tabText ? document.querySelector("ytmusic-player-page") : null;
 }
 
+type LineIndex = {
+  rows: Map<Element, SourceLine | null>;
+  dirty: Set<Element>;
+  structural: boolean;
+};
+const indexes = new WeakMap<Element, LineIndex>();
+
+function invalidateRow(record: MutationRecord): void {
+  const element = record.target instanceof Element ? record.target : record.target.parentElement;
+  const root = element?.closest(".blyrics-container");
+  if (!root || !element) return;
+  const index = indexes.get(root);
+  if (!index) return;
+  const row = element.closest(".blyrics-container > *");
+  if (row) index.dirty.add(row);
+  else if (record.type === "childList") index.structural = true;
+  else if (record.attributeName === "hidden" || record.attributeName === "class") indexes.delete(root);
+}
+
+function parseRow(element: Element): SourceLine | null {
+  if (!(element instanceof HTMLElement) || element.hidden ||
+      element.matches(".blyrics--word,.blyrics-footer,.blyrics-modal,.blyrics-loader,.blyrics-hidden,[aria-hidden=true]") ||
+      !isVisible(element)) return null;
+  const content = extractBetterLyricsText(element);
+  const text = isInstrumentalText(content) || hasEmptyInstrumentalClass(element, content) ||
+    element.getAttribute("data-instrumental") === "true" ? "\u266a" : content;
+  if (!text || text.length > 220) return null;
+  return {
+    text,
+    time: readBetterLyricsTime(element),
+    active: isBetterLyricsActive(element) || Boolean(element.querySelector(".blyrics--line.blyrics--animating")),
+    background: element.matches(".blyrics-background-lyric") ||
+      Boolean(element.querySelector(".blyrics-background-lyric") && !element.querySelector(".blyrics--word:not(.blyrics-background-lyric)"))
+  };
+}
+
 function collectBetterLyricsLines(container: Element): LyricLine[] {
-  const betterLyricsContainer = container.matches(".blyrics-container")
-    ? container
-    : container.querySelector(".blyrics-container");
-  if (!betterLyricsContainer) {
-    return [];
+  const root = container.matches(".blyrics-container") ? container : container.querySelector(".blyrics-container");
+  if (!root) return [];
+  let index = indexes.get(root);
+  if (!index) {
+    index = { rows: new Map(), dirty: new Set(), structural: true };
+    indexes.set(root, index);
   }
-
-  const candidates = Array.from(betterLyricsContainer.children)
-    .filter((element): element is HTMLElement => element instanceof HTMLElement)
-    .filter((element) => isVisible(element));
-
-  const lines: SourceLine[] = [];
-
-  for (const element of candidates) {
-    const className = String(element.className).toLowerCase();
-    if (
-      className.includes("blyrics--word") ||
-      className.includes("blyrics-footer") ||
-      className.includes("blyrics-modal") ||
-      className.includes("blyrics-loader") ||
-      className.includes("blyrics-hidden") ||
-      element.closest(".blyrics-footer, .blyrics-modal, .blyrics-loader")
-    ) {
-      continue;
+  if (index.structural) {
+    const rows = new Map<Element, SourceLine | null>();
+    for (const row of Array.from(root.children)) {
+      rows.set(row, index.rows.has(row) ? index.rows.get(row)! : parseRow(row));
     }
-
-    const content = extractBetterLyricsText(element);
-    const text = isInstrumentalText(content) || hasEmptyInstrumentalClass(element, content) ||
-      element.getAttribute("data-instrumental") === "true" ? "\u266a" : content;
-
-    if (!text || text.length > 220) {
-      continue;
-    }
-
-    const active = isBetterLyricsActive(element) || Boolean(element.querySelector(".blyrics--line.blyrics--animating"));
-    const background = element.matches(".blyrics-background-lyric") ||
-      Boolean(element.querySelector(".blyrics-background-lyric") && !element.querySelector(".blyrics--word:not(.blyrics-background-lyric)"));
-    lines.push({
-      text,
-      active,
-      background,
-      time: readBetterLyricsTime(element)
-    });
+    index.rows = rows;
+    index.structural = false;
   }
-
-  if (lines.some((line) => line.active)) {
-    return lines;
+  for (const row of index.dirty) {
+    if (index.rows.has(row)) index.rows.set(row, parseRow(row));
   }
-
-  return lines.slice(0, 120);
+  index.dirty.clear();
+  const lines = Array.from(index.rows.values()).filter((line): line is SourceLine => line !== null);
+  return lines.some(line => line.active) ? lines : lines.slice(0, 120);
 }
 
 function collectLyricLines(container: Element | null): LyricLine[] {
@@ -698,16 +705,19 @@ const sourceSelector = [
 function observeSources(): void {
   let roots: Element[] = [];
   const sources = new MutationObserver(records => {
-    if (records.some(record => {
+    const relevant = records.filter(record => {
       const target = record.target;
       return !(target instanceof Element && target.closest(".blyrics--word") &&
         record.type === "attributes" && record.attributeName === "class" &&
         target.classList.contains("blyrics--has-trailing-space") ===
           (record.oldValue ?? "").includes("blyrics--has-trailing-space"));
-    })) schedulePublish(16);
+    });
+    relevant.forEach(invalidateRow);
+    if (relevant.length) schedulePublish(16);
   });
   function bind(): void {
     roots = Array.from(document.querySelectorAll(sourceSelector));
+    for (const record of sources.takeRecords()) invalidateRow(record);
     sources.disconnect();
     sources.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ytmo-video-id"] });
     for (const root of roots) {

@@ -209,6 +209,23 @@ async function test() {
   }
   await delay(510);
   check("idle and unrelated", await run(page, () => Number(document.documentElement.dataset.rects)), 0);
+  await run(page, () => {
+    const lines = document.querySelector(".blyrics-container").children;
+    lines[1].classList.remove("blyrics--active");
+    lines[2].classList.add("blyrics--active");
+  });
+  await delay(90);
+  check("two dirty rows", await run(page, () => Number(document.documentElement.dataset.rects) <= 3), true);
+  check("indexed repeat", payload.activeIndex, 2);
+  await run(page, () => {
+    const lines = document.querySelector(".blyrics-container").children;
+    lines[1].hidden = true;
+    lines[2].textContent = "Changed";
+    lines[2].dataset.time = "3";
+  });
+  await delay(100);
+  check("dirty text", await active(), "Changed");
+  check("dirty timing and visibility", payload.lines[1].time, 3);
   await run(page, () => document.querySelector(".blyrics-container").remove());
   await delay(100);
   check("detach", payload.lines.length, 0);
