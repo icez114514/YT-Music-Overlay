@@ -40,6 +40,11 @@ function check(name, actual, expected) {
 // Install media descriptors in the same isolated world as the real preload.
 const fixturePreload = path.join(process.argv[2], "fixture.js");
 fs.writeFileSync(fixturePreload, `
+  const rect = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function () {
+    document.documentElement.dataset.rects = Number(document.documentElement.dataset.rects || 0) + 1;
+    return rect.call(this);
+  };
   const originalNow = Date.now;
   Date.now = () => originalNow() + Number(document.querySelector("video")?.dataset.clock || 0);
   for (const key of ["currentTime", "paused", "ended", "playbackRate"]) {
@@ -196,6 +201,19 @@ async function test() {
   await change({ rows: Array.from({ length: 150 }, (_, i) => ["Verse " + i]) });
   check("long list", await read(() => document.querySelectorAll(".line").length), 150);
   check("volume", player.volume, 0.42);
+  await change({ rows: Array.from({length: 200}, (_, i) => [Array(10).fill("test_"), i, i === 1 ? "active" : ""]) });
+  await run(page, () => { document.documentElement.dataset.rects = 0; });
+  for (let i = 0; i < 6; i++) {
+    await run(page, () => document.querySelector("#noise").classList.toggle("hover"));
+    await delay(180);
+  }
+  await delay(510);
+  check("idle and unrelated", await run(page, () => Number(document.documentElement.dataset.rects)), 0);
+  await run(page, () => document.querySelector(".blyrics-container").remove());
+  await delay(100);
+  check("detach", payload.lines.length, 0);
+  await change({ rows: [["Remount", 0, "active"]] });
+  check("late mount", await active(), "Remount");
   console.log(checks, "checks;", known.size, "known issues");
 }
 app.whenReady().then(test).then(() => app.exit(0), error => {

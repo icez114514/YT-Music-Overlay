@@ -13,8 +13,8 @@ const ACTIVE_LINE_HINTS = [
 let lastSignature = "";
 let lastPlayerStateSignature = "";
 let lastTrackKey = "";
-let lastSource: Element | null = null;
-let lastFirstLine: Element | null = null;
+let lastSource: WeakRef<Element> | undefined;
+let lastFirstLine: WeakRef<Element> | undefined;
 let firstTextAtLoad = "";
 let loadingTimer: number | undefined;
 let trackLoadingUntil = 0;
@@ -282,13 +282,13 @@ function updateTrack(track: ReturnType<typeof readTrackInfo>, container: Element
   if (isBetterLyricsTrackStale(container, track)) return true;
 
   // Without result IDs, don't relabel the last accepted DOM while metadata is changing.
-  if (lastSource === root && sourceKey !== key && lastFirstLine === root.firstElementChild &&
+  if (lastSource?.deref() === root && sourceKey !== key && lastFirstLine?.deref() === root.firstElementChild &&
       firstTextAtLoad === root.firstElementChild?.textContent) return true;
-  if (root.firstElementChild && (lastSource !== root || lastFirstLine !== root.firstElementChild || sourceKey !== key)) {
+  if (root.firstElementChild && (lastSource?.deref() !== root || lastFirstLine?.deref() !== root.firstElementChild || sourceKey !== key)) {
     sourceKey = key;
-    lastSource = root;
-    lastFirstLine = root.firstElementChild;
-    firstTextAtLoad = lastFirstLine.textContent ?? "";
+    lastSource = new WeakRef(root);
+    lastFirstLine = new WeakRef(root.firstElementChild);
+    firstTextAtLoad = root.firstElementChild.textContent ?? "";
   }
   return false;
 }
@@ -683,14 +683,51 @@ window.addEventListener("DOMContentLoaded", () => {
       schedulePublish(0);
     }, true);
   }
-  const observer = new MutationObserver(() => schedulePublish());
-  observer.observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: ["class", "aria-current", "aria-selected", "title", "aria-label", "data-ytmo-video-id"]
-  });
-
-  window.setInterval(() => schedulePublish(0), 1500);
+  observeSources();
+  window.addEventListener("ytmusic-overlay:lyrics-refresh", () => schedulePublish(0));
 });
+
+const sourceSelector = [
+  "#blyrics-wrapper", ".blyrics-wrapper", ".blyrics-container", "#blyrics-song-info",
+  "#blyrics-title", ".blyrics-title", "#blyrics-artist", "#blyrics-album",
+  "ytmusic-lyrics-renderer", "ytmusic-tab-renderer[page-type='MUSIC_PAGE_TYPE_TRACK_LYRICS']",
+  "#lyrics", "ytmusic-player-bar .title", "ytmusic-player-bar .subtitle", ".content-info-wrapper",
+  "ytmusic-player-page [role=tab]", "ytmusic-player-page tp-yt-paper-tab"
+].join(",");
+
+function observeSources(): void {
+  let roots: Element[] = [];
+  const sources = new MutationObserver(records => {
+    if (records.some(record => {
+      const target = record.target;
+      return !(target instanceof Element && target.closest(".blyrics--word") &&
+        record.type === "attributes" && record.attributeName === "class" &&
+        target.classList.contains("blyrics--has-trailing-space") ===
+          (record.oldValue ?? "").includes("blyrics--has-trailing-space"));
+    })) schedulePublish(16);
+  });
+  function bind(): void {
+    roots = Array.from(document.querySelectorAll(sourceSelector));
+    sources.disconnect();
+    sources.observe(document.documentElement, { attributes: true, attributeFilter: ["data-ytmo-video-id"] });
+    for (const root of roots) {
+      sources.observe(root, {
+        childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true,
+        attributeFilter: ["class", "hidden", "aria-current", "aria-selected", "aria-hidden",
+          "data-ytmo-video-id", "data-sync", "data-time", "data-content", "data-instrumental",
+          "data-loader-visible", "data-no-lyrics"]
+      });
+    }
+  }
+  bind();
+  // Only inspect added subtrees for late mounts. Never watch attributes across the page.
+  const mounts = new MutationObserver(records => {
+    if (roots.some(root => !root.isConnected) || records.some(record =>
+      Array.from(record.addedNodes).some(node => node instanceof Element &&
+        (node.matches(sourceSelector) || node.childElementCount && node.querySelector(sourceSelector))))) {
+      bind();
+      schedulePublish(16);
+    }
+  });
+  mounts.observe(document.documentElement, { childList: true, subtree: true });
+}
