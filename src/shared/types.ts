@@ -14,7 +14,15 @@ export interface LyricLine {
   time?: number;
 }
 
+export interface LineUpdate {
+  revision: number;
+  activeIndex: number;
+  isPlaying: boolean;
+  updatedAt: number;
+}
+
 export interface LyricsPayload {
+  revision?: number;
   status: LyricsStatus;
   title: string;
   artist: string;

@@ -14,6 +14,7 @@ interface LyricLine {
 }
 
 interface LyricsPayload {
+  revision?: number;
   status: LyricsStatus;
   title: string;
   artist: string;
@@ -254,6 +255,9 @@ function trackDetail(payload: LyricsPayload): string {
 }
 
 function renderLyrics(payload: LyricsPayload, force = false): void {
+  const preserveScroll = payload.status === "static-lyrics" && latestPayload?.status === payload.status &&
+    latestPayload.title === payload.title && latestPayload.artist === payload.artist;
+  const scroll = preserveScroll ? lyrics?.scrollTop : 0;
   latestPayload = payload;
   const signature = renderSignature(payload);
   if (!force && signature === lastRenderedSignature) {
@@ -301,6 +305,7 @@ function renderLyrics(payload: LyricsPayload, force = false): void {
     element.textContent = line.text;
     lyrics.append(element);
   }
+  if (scroll) lyrics.scrollTop = scroll;
 }
 
 function messageNode(message: string): HTMLParagraphElement {
@@ -472,9 +477,13 @@ async function bootOverlay(): Promise<void> {
   const state = await window.overlayApi.getState();
   applySettings(state.settings);
   applyPlayerState(await window.overlayApi.getLatestPlayerState());
-  renderLyrics(await window.overlayApi.getLatestLyrics());
   window.overlayApi.onSettings(applySettings);
   window.overlayApi.onLyrics(renderLyrics);
+  window.overlayApi.onLine(update => {
+    if (latestPayload?.revision === update.revision) renderLyrics({ ...latestPayload, ...update });
+  });
+  const initial = await window.overlayApi.getLatestLyrics();
+  if (!latestPayload || latestPayload.updatedAt <= initial.updatedAt) renderLyrics(initial);
   window.overlayApi.onPlayerState(applyPlayerState);
 }
 

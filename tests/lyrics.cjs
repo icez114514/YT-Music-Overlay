@@ -22,12 +22,13 @@ app.setPath("sessionData", process.argv[2]);
 app.commandLine.appendSwitch("disable-background-networking");
 const dist = name => path.resolve(__dirname, "../dist", name);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-let payload, player, page, overlay;
+const { advanceLyrics } = require("../dist/main/lyrics-stream");
+let payload, player, page, overlay, deltaBytes;
 const run = (win, fn, data) => win.webContents.executeJavaScript("(" + fn + ")(" + JSON.stringify(data) + ")");
 const read = fn => run(overlay, fn);
 const active = () => read(() => document.querySelector(".line.active")?.textContent);
 const note = "\u266a";
-const known = new Set(["revision", "syllables", "long list", "volume"]);
+const known = new Set(["syllables", "long list", "volume"]);
 let checks = 0;
 function check(name, actual, expected) {
   checks++;
@@ -78,6 +79,11 @@ async function setup() {
     const start = performance.now();
     e.returnValue = match(a, b);
     console.log("title match ms", (performance.now() - start).toFixed(1));
+  });
+  ipcMain.on("ytmusic:line", (_, update) => {
+    if (payload.lines.length === 200) deltaBytes = JSON.stringify(update).length;
+    payload = advanceLyrics(payload, update);
+    overlay?.webContents.send("lyrics:line", update);
   });
   ipcMain.on("ytmusic:lyrics", (_, data) => {
     payload = data;
@@ -205,6 +211,15 @@ async function test() {
   check("syllables", await active(), "Hello world");
   await change({ rows: Array.from({ length: 150 }, (_, i) => ["Verse " + i]) });
   check("long list", await read(() => document.querySelectorAll(".line").length), 150);
+  const scroll = await read(() => {
+    const list = document.querySelector(".static-list");
+    list.scrollTop = 120;
+    return list.scrollTop;
+  });
+  await run(page, () => { document.querySelector(".blyrics-container").firstElementChild.textContent = "Correction"; });
+  await delay(100);
+  check("static scroll", await read(() => document.querySelector(".static-list").scrollTop), 120);
+  assert.equal(scroll, 120);
   check("volume", player.volume, 0.42);
   await change({ rows: Array.from({length: 200}, (_, i) => [Array(10).fill("test_"), i, i === 1 ? "active" : ""]) });
   await run(page, () => { document.documentElement.dataset.rects = 0; });
@@ -222,6 +237,16 @@ async function test() {
   await delay(90);
   check("two dirty rows", await run(page, () => Number(document.documentElement.dataset.rects) <= 3), true);
   check("indexed repeat", payload.activeIndex, 2);
+  check("bounded delta", deltaBytes < 110, true);
+  check("stale revision", advanceLyrics(payload, { revision: -1, activeIndex: 1 }), null);
+  await run(page, () => { document.querySelector(".blyrics-container").children[3].textContent = "Next edited"; });
+  await delay(100);
+  check("next only", await read(() => document.querySelector(".next").textContent), "Next edited");
+  await change({ album: "New album" });
+  check("album", payload.album, "New album");
+  await overlay.reload();
+  await delay(250);
+  check("reloaded", await read(() => document.querySelector(".next").textContent), "Next edited");
   await run(page, () => {
     const lines = document.querySelector(".blyrics-container").children;
     lines[1].hidden = true;

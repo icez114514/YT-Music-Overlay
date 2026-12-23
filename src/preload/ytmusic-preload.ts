@@ -11,6 +11,8 @@ const ACTIVE_LINE_HINTS = [
 ];
 
 let lastSignature = "";
+let lastSnapshot: LyricsPayload | undefined;
+let revision = 0;
 let lastPlayerStateSignature = "";
 let lastTrackKey = "";
 let lastSource: WeakRef<Element> | undefined;
@@ -645,22 +647,21 @@ function makePayload(
 
 function publish(): void {
   const payload = collectPayload();
-  const signature = JSON.stringify({
-    status: payload.status,
-    title: payload.title,
-    artist: payload.artist,
-    isPlaying: payload.isPlaying,
-    activeIndex: payload.activeIndex,
-    lineCount: payload.lines.length,
-    activeText: payload.lines[payload.activeIndex]?.text ?? "",
-    message: payload.message
-  });
-
-  if (signature === lastSignature) {
+  const previous = lastSnapshot;
+  const sameContent = previous && lastSignature && previous.title === payload.title &&
+    previous.artist === payload.artist && previous.album === payload.album &&
+    previous.status === payload.status && previous.lines.length === payload.lines.length &&
+    previous.lines.every((line, i) => line.text === payload.lines[i].text && line.time === payload.lines[i].time);
+  lastSnapshot = payload;
+  if (sameContent && previous) {
+    if (previous.activeIndex !== payload.activeIndex || previous.isPlaying !== payload.isPlaying) {
+      const { activeIndex, isPlaying, updatedAt } = payload;
+      ipcRenderer.send("ytmusic:line", { revision, activeIndex, isPlaying, updatedAt });
+    }
     return;
   }
-
-  lastSignature = signature;
+  lastSignature = String(++revision);
+  payload.revision = revision;
   ipcRenderer.send("ytmusic:lyrics", payload);
 }
 

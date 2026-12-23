@@ -1,4 +1,4 @@
-import { LyricsPayload, OverlaySettings, PersistedState, PlayerState } from "../shared/types";
+import { LineUpdate, LyricsPayload, OverlaySettings, PersistedState, PlayerState } from "../shared/types";
 
 declare global {
   interface Window {
@@ -22,6 +22,7 @@ declare global {
       getState: () => Promise<PersistedState>;
       getLatestLyrics: () => Promise<LyricsPayload>;
       getLatestPlayerState: () => Promise<PlayerState>;
+      onLine: (callback: (update: LineUpdate) => void) => void;
       onLyrics: (callback: (payload: LyricsPayload) => void) => void;
       onPlayerState: (callback: (payload: PlayerState) => void) => void;
       onSettings: (callback: (settings: OverlaySettings) => void) => void;

@@ -8,12 +8,14 @@ import {
   defaultLyricsPayload,
   defaultPlayerState,
   LyricsPayload,
+  LineUpdate,
   OverlayBounds,
   OverlaySettings,
   PlayerState,
   PersistedState
 } from "../shared/types";
 import { openPlayerPageForLyricsOnce } from "./player-page-expander";
+import { advanceLyrics } from "./lyrics-stream";
 import { loadState, saveState } from "./state-store";
 import { titlesMatchAcrossChineseScripts } from "./title-matcher";
 
@@ -1777,7 +1779,17 @@ function wireIpc(): void {
     lyricsSearchSettingsWindow?.close();
   });
 
-  ipcMain.on("ytmusic:lyrics", (_event, payload: LyricsPayload) => {
+  ipcMain.on("ytmusic:line", (event, update: LineUpdate) => {
+    if (event.sender !== musicView?.webContents) return;
+    const next = advanceLyrics(latestLyrics, update);
+    if (!next) return;
+    latestLyrics = next;
+    latestLyricsSignature = lyricsSignature(next);
+    overlayWindow?.webContents.send("lyrics:line", update);
+  });
+
+  ipcMain.on("ytmusic:lyrics", (event, payload: LyricsPayload) => {
+    if (event.sender !== musicView?.webContents) return;
     latestLyricsSignature = lyricsSignature(payload);
     publishLyricsPayload(payload);
   });
