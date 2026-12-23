@@ -73,7 +73,8 @@ function clickLyricsTabScript(): string {
       const isLyrics = (element) => /lyrics|\\u6b4c\\u8a5e|\\u6b4c\\u8bcd/i.test(clean((element.textContent || "") + " " + (element.getAttribute("aria-label") || "") + " " + (element.getAttribute("title") || "")));
       const tabs = Array.from(document.querySelectorAll("ytmusic-player-page tp-yt-paper-tab, ytmusic-player-page ytmusic-tab-renderer, ytmusic-player-page [role='tab']"))
         .filter((element) => visible(element) && isLyrics(element));
-      const target = tabs.find((element) => !active(element)) || null;
+      if (tabs.some(active)) return false;
+      const target = tabs[0];
       if (!target) {
         return false;
       }
@@ -103,17 +104,24 @@ function playerBarClickPoint(bounds: Rectangle): Point {
   };
 }
 
-// Single owner for player-page expansion. Do not trigger this from observers,
-// lyrics publishing, timers, or YouTube Music preload code. The only intended
-// caller is the overlay play/pause command after the user presses Play.
+// Only explicit native and overlay controls can start an expansion.
+const pending = new WeakMap<WebContents, symbol>();
+
 export async function openPlayerPageForLyricsOnce(webContents: WebContents, viewBounds: Rectangle): Promise<PlayerPageExpandResult> {
   if (webContents.isDestroyed() || !webContents.getURL().startsWith("https://music.youtube.com")) {
     return { expanded: false, lyricsClicked: false, reason: "not-youtube-music" };
   }
 
+  const token = Symbol();
+  pending.set(webContents, token);
+  const cancelled = () => pending.get(webContents) !== token || webContents.isDestroyed() ||
+    !webContents.getURL().startsWith("https://music.youtube.com/");
+  const skipped = { expanded: false, lyricsClicked: false, reason: "superseded" };
   await wait(250);
+  if (cancelled()) return skipped;
   const state = await webContents.executeJavaScript(inspectPlayerPageScript(), true) as InspectResult;
-  if (!state.isPlaying) {
+  if (cancelled()) return skipped;
+  if (!state.isPlaying || state.reason === "player-bar-not-visible") {
     return { expanded: false, lyricsClicked: false, reason: state.reason };
   }
 
@@ -125,6 +133,11 @@ export async function openPlayerPageForLyricsOnce(webContents: WebContents, view
 
   await trustedClick(webContents, playerBarClickPoint(viewBounds));
   await wait(900);
+  if (cancelled()) return skipped;
+  const after = await webContents.executeJavaScript(inspectPlayerPageScript(), true) as InspectResult;
+  if (cancelled() || !after.isPlaying || !after.isExpanded) {
+    return { expanded: true, lyricsClicked: false, reason: after.reason };
+  }
   const lyricsClicked = await webContents.executeJavaScript(clickLyricsTabScript(), true) as boolean;
   await webContents.executeJavaScript(refreshLyricsObserverScript(), true);
   return { expanded: true, lyricsClicked, reason: state.reason };

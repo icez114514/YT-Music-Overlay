@@ -151,6 +151,44 @@ async function change(data) {
   await delay(220);
 }
 
+async function controls() {
+  const { openPlayerPageForLyricsOnce: expand } = require("../dist/main/player-page-expander");
+  const wc = page.webContents;
+  const native = [];
+  ipcMain.on("ytmusic:player-control-activated", (_, command) => native.push(command));
+  await run(page, () => {
+    const bar = document.querySelector("ytmusic-player-bar");
+    bar.style.cssText = "position:fixed;bottom:0;left:0;right:0;height:70px;background:black";
+    bar.innerHTML = '<button class="previous-button">Prev</button><button class="play-pause-button" title="Pause">Play</button><button class="next-button">Next</button>';
+    window.counts = [0, 0];
+    bar.onclick = event => {
+      if (event.target !== bar) return;
+      counts[0]++;
+      const tabs = document.createElement("ytmusic-player-page");
+      tabs.innerHTML = '<button role="tab">Lyrics</button>';
+      tabs.onclick = e => { counts[1]++; e.target.setAttribute("aria-selected", "true"); };
+      document.body.append(tabs);
+    };
+  });
+  const points = await run(page, () => Array.from(document.querySelectorAll("ytmusic-player-bar button"), b => {
+    b.click();
+    const { x, y } = b.getBoundingClientRect();
+    return { x: Math.ceil(x + 4), y: Math.ceil(y + 4) };
+  }));
+  check("synthetic ignored", native.length, 0);
+  for (const point of points) {
+    for (const type of ["mouseDown", "mouseUp"]) wc.sendInputEvent({ ...point, type, button: "left", clickCount: 1 });
+    await delay(60);
+  }
+  check("native transport", native.join(), "previous,play-pause,next");
+  const open = () => expand(wc, page.getContentBounds());
+  await Promise.all([open(), open(), open()]);
+  await open();
+  check("expand once, tab once", await run(page, () => counts.join()), "1,1");
+  await run(page, () => { document.querySelector(".play-pause-button").title = "Play"; });
+  check("pause", (await open()).reason, "not-playing");
+}
+
 async function test() {
   await setup();
   await change({ title: "\u6b4c\u8a5e", plugin: "\u6b4c\u8bcd (live)", rows: [["A", 1], ["B", 2], ["A", 3, "active"]], time: 3 });
@@ -297,6 +335,7 @@ async function test() {
   overlay.webContents.send("overlay:prepare", serial, { ...payload, lines: [{ text: "Latest", active: true }] }, player);
   check("prepared", await ready, true);
   check("first frame", await active(), "Latest");
+  await controls();
   console.log(checks, "checks;", known.size, "known issues");
 }
 app.whenReady().then(test).then(() => app.exit(0), error => {

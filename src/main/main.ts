@@ -1893,7 +1893,8 @@ function wireIpc(): void {
     });
   });
 
-  ipcMain.on("ytmusic:player-control-activated", (_event, command: string) => {
+  ipcMain.on("ytmusic:player-control-activated", (event, command: string) => {
+    if (event.sender !== musicView?.webContents) return;
     if (!["play-pause", "previous", "next"].includes(command)) {
       return;
     }

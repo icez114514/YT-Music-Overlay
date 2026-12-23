@@ -537,6 +537,14 @@ function eventTouchesPlayerControl(event: Event): boolean {
 }
 
 function bindPlayerStateEvents(): void {
+  document.addEventListener("click", event => {
+    // Overlay commands already expand in main. Ignore their synthetic .click().
+    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    const button = event.target.closest(".play-pause-button, #play-pause-button, .previous-button, .next-button");
+    if (!button?.closest("ytmusic-player-bar")) return;
+    const command = button.matches(".next-button") ? "next" : button.matches(".previous-button") ? "previous" : "play-pause";
+    ipcRenderer.send("ytmusic:player-control-activated", command);
+  }, true);
   for (const eventName of ["volumechange", "play", "pause", "playing", "ended"]) {
     document.addEventListener(eventName, () => schedulePlayerStatePublish(), true);
   }
